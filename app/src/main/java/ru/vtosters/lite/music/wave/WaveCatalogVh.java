@@ -64,13 +64,14 @@ final class WaveCatalogVh implements CatalogListViewHolder {
     private ProgressBar progress;
     private LinearLayout errorBox;
     private TextView metaView;
+    private TextView playLabel;
+    private View firstTrackRow;
     private TextView currentTitle;
     private TextView currentArtist;
     private LinearLayout chips;
     private PlayButtonView playButton;
     private PlayerListener playerListener;
     private String mode = "auto";
-    private String source = "VK";
     private boolean loading;
     private boolean loaded;
     private boolean pendingLoad;
@@ -165,39 +166,54 @@ final class WaveCatalogVh implements CatalogListViewHolder {
     private View header() {
         LinearLayout header = new LinearLayout(context);
         header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(dp(20), dp(16), dp(20), dp(8));
+        header.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams headerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerParams.setMargins(dp(16), dp(12), dp(16), dp(12));
+        header.setLayoutParams(headerParams);
         header.setBackground(headerTint());
 
-        TextView title = text("Моя волна", 30, text(), true);
+        TextView title = text("Моя волна", 28, text(), true);
         header.addView(title);
 
-        metaView = text("Бесконечный поток на основе ваших прослушиваний", 12, secondaryText(), false);
+        metaView = text("Подбираем треки…", 14, secondaryText(), false);
         metaView.setPadding(0, dp(4), 0, 0);
         header.addView(metaView);
 
         LinearLayout actions = new LinearLayout(context);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        actions.setPadding(0, dp(14), 0, 0);
+        actions.setPadding(0, dp(16), 0, 0);
         header.addView(actions);
 
         playButton = new PlayButtonView(context, accent(), contrast(accent()));
+        playButton.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         playButton.setOnClickListener(v -> toggleWavePlayback());
-        actions.addView(playButton, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        actions.addView(playButton, new LinearLayout.LayoutParams(dp(52), dp(52)));
 
-        TextView refresh = text("Обновить", 13, secondaryText(), false);
-        refresh.setPadding(dp(16), dp(8), 0, dp(8));
+        playLabel = text("Запустить волну", 14, text(), true);
+        playLabel.setGravity(Gravity.CENTER_VERTICAL);
+        playLabel.setMinHeight(dp(48));
+        playLabel.setPaddingRelative(dp(10), 0, dp(8), 0);
+        playLabel.setOnClickListener(v -> toggleWavePlayback());
+        actions.addView(playLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        TextView refresh = text("Обновить", 14, text(), false);
+        refresh.setGravity(Gravity.CENTER);
+        refresh.setMinHeight(dp(48));
+        refresh.setPadding(dp(10), dp(4), dp(10), dp(4));
+        refresh.setBackground(roundedSurface(surface(), dp(12)));
         refresh.setOnClickListener(v -> load(true));
         actions.addView(refresh);
 
         LinearLayout current = new LinearLayout(context);
+        firstTrackRow = current;
         current.setOrientation(LinearLayout.HORIZONTAL);
         current.setGravity(Gravity.CENTER_VERTICAL);
-        current.setPadding(0, dp(18), 0, dp(4));
+        current.setPadding(0, dp(16), 0, 0);
         current.setOnClickListener(v -> {
-            if (tracks.isEmpty()) {
-                load(true);
-            } else {
+            if (!tracks.isEmpty()) {
                 play(tracks.get(0));
             }
         });
@@ -224,15 +240,16 @@ final class WaveCatalogVh implements CatalogListViewHolder {
         currentTextCol.setLayoutParams(textParams);
         current.addView(currentTextCol);
 
-        currentTitle = text("Волна готова", 14, text(), true);
+        currentTitle = text("", 15, text(), true);
         currentTitle.setSingleLine(true);
         currentTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         currentTextCol.addView(currentTitle);
 
-        currentArtist = text("Нажмите ▶", 11, secondaryText(), false);
+        currentArtist = text("", 13, secondaryText(), false);
         currentArtist.setSingleLine(true);
         currentArtist.setEllipsize(android.text.TextUtils.TruncateAt.END);
         currentTextCol.addView(currentArtist);
+        current.setVisibility(View.GONE);
 
         return header;
     }
@@ -246,7 +263,7 @@ final class WaveCatalogVh implements CatalogListViewHolder {
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        TextView title = text("Настроить волну", 15, text(), true);
+        TextView title = text("Режим волны", 15, text(), true);
         section.addView(title);
 
         HorizontalScrollView scroll = new HorizontalScrollView(context);
@@ -275,8 +292,9 @@ final class WaveCatalogVh implements CatalogListViewHolder {
     }
 
     private void addChip(String label, String chipMode) {
-        TextView chip = text(label, 12, text(), false);
+        TextView chip = text(label, 14, text(), false);
         chip.setGravity(Gravity.CENTER);
+        chip.setMinHeight(dp(48));
         chip.setPadding(dp(14), dp(8), dp(14), dp(8));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -304,6 +322,7 @@ final class WaveCatalogVh implements CatalogListViewHolder {
         for (int i = 0; i < chips.getChildCount(); i++) {
             TextView chip = (TextView) chips.getChildAt(i);
             boolean selected = mode.equals(chip.getTag());
+            chip.setSelected(selected);
             chip.setTextColor(selected ? contrast(accent()) : text());
             chip.setBackground(roundedSurface(
                     selected ? accent() : surface(),
@@ -322,7 +341,7 @@ final class WaveCatalogVh implements CatalogListViewHolder {
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        TextView title = text("Дальше в волне", 16, text(), true);
+        TextView title = text("Треки волны", 18, text(), true);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         header.addView(title);
 
@@ -359,8 +378,8 @@ final class WaveCatalogVh implements CatalogListViewHolder {
         loading = true;
         progress.setVisibility(tracks.isEmpty() ? View.VISIBLE : View.GONE);
         errorBox.setVisibility(View.GONE);
-        if (!tracks.isEmpty() && metaView != null) {
-            metaView.setText("Обновляем поток...");
+        if (metaView != null) {
+            metaView.setText(tracks.isEmpty() ? "Подбираем треки…" : "Обновляем волну…");
         }
 
         WaveRepository.load(context, player, mode, 40, force, new WaveRepository.Callback() {
@@ -372,7 +391,6 @@ final class WaveCatalogVh implements CatalogListViewHolder {
                     errorBox.setVisibility(View.GONE);
                     tracks.clear();
                     tracks.addAll(result);
-                    source = resultSource;
                     if (adapter != null) {
                         adapter.setItems(tracks);
                     }
@@ -411,26 +429,19 @@ final class WaveCatalogVh implements CatalogListViewHolder {
     private void updateHeader() {
         if (metaView != null) {
             metaView.setText(tracks.isEmpty()
-                    ? "Бесконечный поток на основе ваших прослушиваний"
-                    : tracks.size() + " треков · " + source + " · обновлено сейчас");
-        }
-
-        MusicTrack current = player == null ? null : player.S();
-        if (current == null && !tracks.isEmpty()) {
-            current = tracks.get(0);
-        }
-        if (current == null) {
-            if (currentTitle != null) {
-                currentTitle.setText("Волна готова");
-                currentArtist.setText("Нажмите ▶");
-            }
-            return;
+                    ? "Пока нет треков"
+                    : "Подборка по вашим прослушиваниям");
         }
 
         if (currentTitle != null) {
-            currentTitle.setText(current.f);
-            String artist = MusicTrackUtils.getArtists(current);
-            currentArtist.setText(artist == null || artist.isEmpty() ? "Неизвестный исполнитель" : artist);
+            firstTrackRow.setVisibility(tracks.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!tracks.isEmpty()) {
+                MusicTrack first = tracks.get(0);
+                currentTitle.setText(first.f);
+                String artist = MusicTrackUtils.getArtists(first);
+                currentArtist.setText(artist == null || artist.isEmpty()
+                        ? "Первый трек" : "Первый трек · " + artist);
+            }
         }
 
         View count = root == null ? null : root.findViewWithTag("count");
@@ -493,6 +504,7 @@ final class WaveCatalogVh implements CatalogListViewHolder {
         MAIN.post(() -> {
             if (playButton != null) {
                 playButton.setPlaying(playing);
+                playLabel.setText(playing ? "Пауза" : "Запустить волну");
             }
         });
     }
@@ -588,11 +600,11 @@ final class WaveCatalogVh implements CatalogListViewHolder {
         GradientDrawable drawable = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{
-                        withAlpha(accent(), dark() ? 28 : 18),
-                        Color.TRANSPARENT
+                        withAlpha(accent(), dark() ? 54 : 31),
+                        surface()
                 }
         );
-        drawable.setCornerRadius(0);
+        drawable.setCornerRadius(dp(20));
         return drawable;
     }
 
