@@ -80,13 +80,13 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
             );
         }
 
-        // TEMP-UI(MU-14): read-only отчёт о повторах; удалить после редизайна.
+        // TEMP-UI(MU-14): отчёт о повторах и ручной выбор похожих; удалить после редизайна.
         if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_DEDUPE)) {
             PreferenceFragmentUtils.addPreference(
                     getPreferenceScreen(),
                     "music_dedupe",
                     "Поиск повторов",
-                    "Моя музыка и плейлисты — только отчёт",
+                    "Точные повторы и похожие треки в «Моей музыке» и плейлистах",
                     null,
                     preference -> {
                         runDedupe();
@@ -501,8 +501,10 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
 
     // TEMP-UI(MU-14/MU-13): выбор и удаление похожих; удалить после редизайна.
     private void showDedupeSelection(Context ctx, MusicDedupe.Report report) {
+        int exactTotal = 0;
         int similarTotal = 0;
         for (MusicDedupe.Section section : report.sections) {
+            exactTotal += section.exactGroups();
             similarTotal += section.similarGroups();
         }
 
@@ -522,7 +524,8 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
         content.setPadding(padding, padding, padding, padding);
 
         TextView summary = new TextView(ctx);
-        summary.setText("Похожих групп: " + similarTotal + ".\n"
+        summary.setText("Точные повторы: " + exactTotal + " групп (только отчёт).\n"
+                + "Похожие треки: " + similarTotal + " групп.\n"
                 + "Отметь треки, которые нужно удалить; по умолчанию ничего не выбрано.\n"
                 + "В «Моей музыке» снимается лайк, в плейлистах трек убирается из плейлиста.");
         summary.setTextSize(13);
