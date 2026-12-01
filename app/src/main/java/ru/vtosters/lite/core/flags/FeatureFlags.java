@@ -38,7 +38,10 @@ public final class FeatureFlags {
         SPOTIFY_VPN("spotify_vpn", false, "Exportify: обработка 403/без VPN", 0),
         IMPORT_UI("import_ui", false, "Импорт: выбор и фильтр треков перед импортом", 0),
         MUSIC_SORT("music_sort", true, "Сортировка и управление музыкой", 0),
-        MUSIC_DEDUPE("music_dedupe", false, "Музыка: поиск повторов в «Моей музыке» и плейлистах", 0);
+        MUSIC_DEDUPE("music_dedupe", false, "Музыка: поиск повторов в «Моей музыке» и плейлистах", 0),
+        MUSIC_QUEUE_TAP("music_queue_tap", false, "Плеер: открытие очереди по нажатию на значок списка", 0),
+        MUSIC_BACKGROUND_PLAYBACK("music_background_playback", false, "Музыка: устойчивое воспроизведение в фоне", 0),
+        MUSIC_HIDE_EDITORIAL("music_hide_editorial", false, "Музыка: скрыть «Собрано редакцией»", 0);
 
         public final String key;
         public final boolean def;
