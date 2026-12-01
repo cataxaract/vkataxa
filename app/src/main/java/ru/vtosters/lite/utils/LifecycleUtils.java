@@ -16,10 +16,14 @@ public class LifecycleUtils {
     private static final List<Activity> activities = new ArrayList<>();
 
     public static void registerActivities(Application application) {
+        ru.vtosters.hooks.music.MusicBackgroundPlayback.init(application);
         application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override // android.app.Application.ActivityLifecycleCallbacks
             public void onActivityPaused(Activity activity) {
                 activities.remove(activity);
+                if (activities.isEmpty()) {
+                    ru.vtosters.hooks.music.MusicBackgroundPlayback.onActivityPaused();
+                }
             }
 
             @Override // android.app.Application.ActivityLifecycleCallbacks
@@ -27,6 +31,8 @@ public class LifecycleUtils {
                 activities.add(activity);
                 ru.vtosters.hooks.other.Preferences.applyStrictModePolicy(); // SEC-02: late main-thread policy
                 ru.vtosters.lite.music.bulk.MusicBulkController.onActivityResumed(activity); // MU-02
+                ru.vtosters.hooks.music.PlayerQueueHook.onActivityResumed(activity);
+                ru.vtosters.hooks.music.MusicBackgroundPlayback.onActivityResumed(activity); // BG-01
             }
 
             @Override // android.app.Application.ActivityLifecycleCallbacks
