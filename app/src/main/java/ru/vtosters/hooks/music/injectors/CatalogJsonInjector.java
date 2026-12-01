@@ -10,6 +10,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import ru.vtosters.hooks.other.Preferences;
+import ru.vtosters.lite.core.flags.FeatureFlags;
+import ru.vtosters.lite.core.guard.HookGuard;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.music.cache.helpers.PlaylistHelper;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
@@ -42,6 +44,7 @@ public class CatalogJsonInjector {
         var blocks = oldItems.optJSONObject(0).optJSONArray("blocks");
 
         if (isUsersCatalog && blocks != null) {
+            hideEditorialPlaylists(blocks);
             if (!useOldAppVer) {
                 fixDailyMix(blocks);
 
@@ -99,6 +102,9 @@ public class CatalogJsonInjector {
             var isUsersCatalog = section.optString("url").equals("https://vk.com/audios" + getUserId() + "?section=" + (useOldAppVer ? "all" : "general"));
             var blocks = section.getJSONArray("blocks");
 
+            if (isUsersCatalog) {
+                hideEditorialPlaylists(blocks);
+            }
             fixDailyMix(blocks);
             removeUnsupportedLayouts(blocks);
 
@@ -224,6 +230,37 @@ public class CatalogJsonInjector {
                 e.printStackTrace();
             }
         }
+    }
+
+    private static void hideEditorialPlaylists(JSONArray blocks) {
+        HookGuard.safe("CatalogJsonInjector", () -> {
+            if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_HIDE_EDITORIAL)) {
+                return;
+            }
+            for (int i = blocks.length() - 2; i >= 0; i--) {
+                JSONObject header = blocks.optJSONObject(i);
+                JSONObject playlists = blocks.optJSONObject(i + 1);
+                if (header == null || playlists == null
+                        || playlists.optJSONArray("playlists_ids") == null) {
+                    continue;
+                }
+                JSONObject layout = header.optJSONObject("layout");
+                if (layout == null
+                        || !("header".equals(layout.optString("name"))
+                        || "header_extended".equals(layout.optString("name")))
+                        || !"Собрано редакцией".equalsIgnoreCase(layout.optString("title").trim())) {
+                    continue;
+                }
+                JSONObject previous = blocks.optJSONObject(i - 1);
+                JSONObject previousLayout = previous == null ? null : previous.optJSONObject("layout");
+
+                blocks.remove(i + 1);
+                blocks.remove(i);
+                if (previousLayout != null && "separator".equals(previousLayout.optString("name"))) {
+                    blocks.remove(--i);
+                }
+            }
+        });
     }
 
     private static void removeUnsupportedLayouts(JSONArray blocks) {
