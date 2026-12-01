@@ -1,3 +1,29 @@
+## v1.1.4
+
+### Added
+- Background playback safety net (BG-01, `music_background_playback`, off by default): the mod reads the native VK Music media session from its notification and, only when playback is active in the background while `PlayerService` is not foreground, keeps a partial wake lock and a Wi-Fi lock; both are released on pause/stop and when the flag is disabled. The stock player service remains the primary path.
+- Queue screen from the player list icon (UI-MU-01, `music_queue_tap`, off by default); the existing swipe is unchanged.
+- Explicit "Выбрать треки" action in the playlist toolbar (MU-02, `music_bulk`, off by default); long-press selection is preserved.
+- "Собрано редакцией" can be hidden on the music home (UI-MU-02, `music_hide_editorial`, off by default).
+- Dedupe dialog now shows the number of exact and similar groups separately (MU-14, `music_dedupe`).
+
+### Changed
+- My Wave header and controls refreshed: a larger play/pause label, the first track row, mode chips, a rounded header and clearer loading/empty states.
+- Playlist bulk selection resolves the current `MusicPlaylistScreenAdapter`, so the selection dialog no longer depends on the older merged adapter only.
+- The dedupe entry now describes exact duplicates and similar tracks instead of a read-only report.
+
+### Fixed
+- Bulk selection could open with no tracks on the current playlist screen; it now reads tracks from the playlist screen adapter.
+- The dedupe summary no longer hides exact duplicates when similar groups are present.
+
+### Known limitations
+- `music_background_playback`, `music_queue_tap`, `music_hide_editorial`, `music_bulk` and `music_dedupe` are feature flags disabled by default; enable them in "Флаги фич".
+- Background playback was verified on the installed v1.1.3 baseline (home, lock, Doze, media buttons); the new APK with `music_background_playback` enabled was not installed or measured.
+- Queue restoration after a force-stop is still not implemented; the player service stops and the queue is lost.
+- The My Wave layout was checked on the device at 100% and 130% without network; light theme, TalkBack, mode switching and playback were not verified.
+- Offline music library (MU-19) and the UI redesign cards (UI-01..UI-04, UI-MSG-01, UI-MU-03) are roadmap only; not included in this build.
+- APK metadata remains VK 5.56.1 (4839); the mod release is 1.1.4 in README/RELEASE_NOTES and the git tag.
+
 ## v1.1.3
 
 ### Added
