@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 
 import com.vk.dto.music.MusicTrack;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -26,7 +27,7 @@ import java.util.concurrent.atomic.AtomicLong;
 final class ImportProgressDb extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "music_import.db";
-    private static final int DB_VERSION = 5;
+    private static final int DB_VERSION = 6;
     private static final int CURRENT_ITEM_KEY_VERSION = 1;
     private static final long ACTIVE_STALE_MS = 5L * 60 * 1000;
     private static final long BUDGET_RETENTION_MS = 24L * 60 * 60 * 1000;
@@ -60,9 +61,11 @@ final class ImportProgressDb extends SQLiteOpenHelper {
         final int miss;
         final String label;
         final String source;
+        final String selection;
 
         PausedJob(String key, String status, int ownerId, int playlistId,
-                  int total, int added, int matched, int miss, String label, String source) {
+                  int total, int added, int matched, int miss, String label, String source,
+                  String selection) {
             this.key = key;
             this.status = status;
             this.ownerId = ownerId;
@@ -73,6 +76,26 @@ final class ImportProgressDb extends SQLiteOpenHelper {
             this.miss = miss;
             this.label = label == null ? "" : label;
             this.source = source == null ? "" : source;
+            this.selection = selection == null ? "" : selection;
+        }
+
+        /** BUG-51: ids of the tracks the user originally chose for this local import. */
+        Set<String> selectedIds() {
+            Set<String> result = new HashSet<>();
+            if (selection.isEmpty()) {
+                return result;
+            }
+            try {
+                JSONArray array = new JSONArray(selection);
+                for (int i = 0; i < array.length(); i++) {
+                    String id = array.optString(i, "");
+                    if (!id.isEmpty()) {
+                        result.add(id);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return result;
         }
     }
 
@@ -110,6 +133,7 @@ final class ImportProgressDb extends SQLiteOpenHelper {
                 + "updated_at INTEGER NOT NULL,"
                 + "label TEXT NOT NULL DEFAULT '',"
                 + "source TEXT NOT NULL DEFAULT '',"
+                + "selection TEXT NOT NULL DEFAULT '',"
                 + "PRIMARY KEY(account, key))");
         createItems(db);
         createBudget(db);
@@ -144,6 +168,10 @@ final class ImportProgressDb extends SQLiteOpenHelper {
                 db.execSQL("ALTER TABLE " + TABLE_ITEMS + " ADD COLUMN key_version INTEGER NOT NULL DEFAULT 0");
             }
             createBudget(db);
+        }
+        if (oldVersion < 6) {
+            // BUG-51: keep the local selection so resume does not import the whole scanned folder.
+            db.execSQL("ALTER TABLE " + TABLE_JOBS + " ADD COLUMN selection TEXT NOT NULL DEFAULT ''");
         }
     }
 
@@ -246,6 +274,24 @@ final class ImportProgressDb extends SQLiteOpenHelper {
     void setLabel(int account, String key, String label) {
         ContentValues values = new ContentValues();
         values.put("label", label == null ? "" : label);
+        values.put("updated_at", System.currentTimeMillis());
+        getWritableDatabase().update(
+                TABLE_JOBS, values, "account = ? AND key = ?",
+                new String[]{String.valueOf(account), key});
+    }
+
+    /** BUG-51: persist the local selection (SpotifyTrack.id) for resume. */
+    synchronized void setSelection(int account, String key, List<String> trackIds) {
+        JSONArray array = new JSONArray();
+        if (trackIds != null) {
+            for (String id : trackIds) {
+                if (id != null && !id.isEmpty()) {
+                    array.put(id);
+                }
+            }
+        }
+        ContentValues values = new ContentValues();
+        values.put("selection", array.toString());
         values.put("updated_at", System.currentTimeMillis());
         getWritableDatabase().update(
                 TABLE_JOBS, values, "account = ? AND key = ?",
@@ -466,7 +512,7 @@ final class ImportProgressDb extends SQLiteOpenHelper {
         // BUG-20: a job left in matching/adding after force-stop has no updates; expose it as paused.
         try (Cursor cursor = getReadableDatabase().query(
                 TABLE_JOBS,
-                new String[]{"key", "status", "target_owner", "target_playlist", "label", "source"},
+                new String[]{"key", "status", "target_owner", "target_playlist", "label", "source", "selection"},
                 "account = ? AND updated_at >= ? AND (status LIKE 'paused%'"
                         + " OR (status IN (?, ?) AND updated_at < ?))",
                 new String[]{String.valueOf(account), String.valueOf(cutoff),
@@ -484,7 +530,8 @@ final class ImportProgressDb extends SQLiteOpenHelper {
                         count(account, key, "matched") + count(account, key, "add_intent"),
                         count(account, key, "miss"),
                         cursor.getString(4),
-                        cursor.getString(5)
+                        cursor.getString(5),
+                        cursor.getString(6)
                 ));
             }
         }

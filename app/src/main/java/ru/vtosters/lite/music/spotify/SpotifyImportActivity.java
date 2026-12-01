@@ -52,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -80,6 +81,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     private TextView localFolder;
     private TextView cancelButton;
     private boolean running;
+    private boolean resuming;
     private Future<?> currentTask;
     private volatile boolean cancelRequested;
     private String pendingCsvKey;
@@ -352,6 +354,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     private void renderAuth(String error) {
         running = false;
+        resuming = false;
         hideProgress();
         content.removeAllViews();
 
@@ -419,6 +422,9 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void loadPlaylists() {
+        if (isBusy()) {
+            return;
+        }
         if (!SpotifyAuthStore.isAuthorized(this)) {
             renderAuth(null);
             return;
@@ -549,7 +555,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         TextView action = button(entry != null && entry.valid() ? "Синхронизировать" : "Импортировать");
         action.setPadding(dp(14), 0, dp(14), 0);
         action.setOnClickListener(v -> {
-            if (running) {
+            if (isBusy()) {
                 Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -694,7 +700,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void startLocalImport() {
-        if (running) {
+        if (isBusy()) {
             Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -712,7 +718,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void scanLocalMusic() {
-        if (running) {
+        if (isBusy()) {
             return;
         }
         String tree = Preferences.getString(PREF_LOCAL_TREE);
@@ -759,6 +765,11 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     // IMP-3: dry-run selection/filter before local import; nothing is added until the target dialog.
     private void showLocalTrackSelection(List<SpotifyTrack> tracks, String source, String label) {
+        showLocalTrackSelection(tracks, source, label, null);
+    }
+
+    private void showLocalTrackSelection(List<SpotifyTrack> tracks, String source, String label,
+                                         ImportProgressDb.PausedJob resumeJob) {
         final boolean[] selected = new boolean[tracks.size()];
         final List<Integer> visible = new ArrayList<>();
         for (int i = 0; i < tracks.size(); i++) {
@@ -917,8 +928,13 @@ public class SpotifyImportActivity extends AppCompatActivity {
                 return;
             }
             dialog.dismiss();
-            showLocalImportDialog(chosen, source, label + " · выбрано "
-                    + chosen.size() + " из " + tracks.size());
+            if (resumeJob != null) {
+                runLocalImport(chosen, true, resumeJob.ownerId, resumeJob.playlistId,
+                        source, true);
+            } else {
+                showLocalImportDialog(chosen, source, label + " · выбрано "
+                        + chosen.size() + " из " + tracks.size());
+            }
         });
 
         updateNext.run();
@@ -960,7 +976,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void pickLocalFolder() {
-        if (running) {
+        if (isBusy()) {
             Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -976,7 +992,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void resetLocalFolder() {
-        if (running) {
+        if (isBusy()) {
             Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1126,6 +1142,14 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     private void runLocalImport(List<SpotifyTrack> tracks, boolean onlyNew,
                                 int targetOwner, int targetPlaylist, String source) {
+        // BUG-51: only remember a selection when the selection UI actually offered one.
+        runLocalImport(tracks, onlyNew, targetOwner, targetPlaylist, source,
+                FeatureFlags.isEnabled(FeatureFlags.Flag.IMPORT_UI));
+    }
+
+    private void runLocalImport(List<SpotifyTrack> tracks, boolean onlyNew,
+                                int targetOwner, int targetPlaylist, String source,
+                                boolean rememberSelection) {
         cancelRequested = false;
         showImportProgress("Ищем треки в VK...");
 
@@ -1175,6 +1199,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                 targetOwner,
                 targetPlaylist,
                 source,
+                rememberSelection,
                 progressCallback,
                 callback
         ));
@@ -1214,7 +1239,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         TextView action = text("Синхронизировать", 12, accent(), true);
         action.setPadding(dp(10), dp(6), 0, dp(2));
         action.setOnClickListener(v -> {
-            if (running) {
+            if (isBusy()) {
                 Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -1244,7 +1269,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void deleteCsv(SpotifySyncStore.Entry entry) {
-        if (running) {
+        if (isBusy()) {
             Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1276,6 +1301,10 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void pickCsv(String key, String name) {
+        if (isBusy()) {
+            Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
+            return;
+        }
         pendingCsvKey = key;
         pendingCsvName = name;
 
@@ -1301,7 +1330,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void startCsv(CsvPlaylistParser.Result parsed, String key, String name, String source) {
-        if (running) {
+        if (isBusy()) {
             hideProgress();
             Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
             return;
@@ -1580,7 +1609,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void resumeJob(ImportProgressDb.PausedJob job) {
-        if (running) {
+        if (isBusy()) {
             Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1607,11 +1636,16 @@ public class SpotifyImportActivity extends AppCompatActivity {
         start(new SpotifyPlaylist(job.key, jobLabel(job), "", "", 0, ""), true);
     }
 
+    private boolean isBusy() {
+        return running || resuming;
+    }
+
     /** BUG-37: resume CSV from the persisted URI without asking for the file again. */
     private void resumeCsv(ImportProgressDb.PausedJob job) {
         String source = job.source;
         if (source != null && (source.startsWith("content:") || source.startsWith("file:"))) {
             final String finalSource = source;
+            resuming = true; // BUG-47: block other imports while the saved URI is being parsed
             showProgress("Читаем CSV...");
             executor.execute(() -> {
                 try (InputStream input = getContentResolver().openInputStream(Uri.parse(finalSource))) {
@@ -1620,9 +1654,22 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     }
                     CsvPlaylistParser.Result parsed =
                             CsvPlaylistParser.parse(displayName(Uri.parse(finalSource)), input);
-                    main.post(() -> startCsv(parsed, job.key, jobLabel(job), finalSource));
+                    main.post(() -> {
+                        if (!resuming) {
+                            return;
+                        }
+                        resuming = false;
+                        if (running) {
+                            hideProgress();
+                            Toast.makeText(this, "Дождитесь завершения операции",
+                                    Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        startCsv(parsed, job.key, jobLabel(job), finalSource);
+                    });
                 } catch (Throwable error) {
                     main.post(() -> {
+                        resuming = false;
                         hideProgress();
                         Toast.makeText(this,
                                 "Не удалось открыть CSV: " + message(error),
@@ -1666,6 +1713,30 @@ public class SpotifyImportActivity extends AppCompatActivity {
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
+
+                    // BUG-51: resume only the tracks selected when the job started, not the whole folder.
+                    boolean knownSource = job.source != null && !job.source.isEmpty();
+                    Set<String> saved = job.selectedIds();
+                    if (knownSource && !saved.isEmpty()) {
+                        List<SpotifyTrack> selected = filterTracks(tracks, saved);
+                        if (!selected.isEmpty()) {
+                            runLocalImport(selected, true, job.ownerId, job.playlistId,
+                                    finalSource, false);
+                            return;
+                        }
+                    }
+
+                    if (FeatureFlags.isEnabled(FeatureFlags.Flag.IMPORT_UI)) {
+                        hideProgress();
+                        if (knownSource && !saved.isEmpty()) {
+                            Toast.makeText(this,
+                                    "Сохранённый набор не найден в папке — выберите треки заново",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                        showLocalTrackSelection(tracks, finalSource, label, job);
+                        return;
+                    }
+
                     runLocalImport(tracks, true, job.ownerId, job.playlistId, finalSource);
                 });
             } catch (Throwable error) {
@@ -1677,6 +1748,19 @@ public class SpotifyImportActivity extends AppCompatActivity {
                 });
             }
         });
+    }
+
+    private static List<SpotifyTrack> filterTracks(List<SpotifyTrack> tracks, Set<String> ids) {
+        List<SpotifyTrack> result = new ArrayList<>();
+        if (ids == null || ids.isEmpty()) {
+            return result;
+        }
+        for (SpotifyTrack track : tracks) {
+            if (track != null && ids.contains(track.id)) {
+                result.add(track);
+            }
+        }
+        return result;
     }
 
     private static String jobLabel(ImportProgressDb.PausedJob job) {

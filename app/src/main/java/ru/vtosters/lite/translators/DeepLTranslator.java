@@ -105,9 +105,6 @@ public class DeepLTranslator extends BaseTranslator {
             var response = client.a(request).execute();
             var payload = response.a().g();
 
-            Log.d("DeepL", response.toString());
-            Log.d("DeepL", payload);
-
 
             if (!TextUtils.isEmpty(payload)) {
                 var json = new JSONObject(payload);

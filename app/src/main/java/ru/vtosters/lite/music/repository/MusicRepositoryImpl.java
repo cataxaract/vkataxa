@@ -19,11 +19,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import ru.vtosters.hooks.other.Preferences;
 import ru.vtosters.lite.concurrent.VTExecutors;
+import ru.vtosters.lite.core.flags.FeatureFlags;
 import ru.vtosters.lite.core.log.VtLog;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.core.music.MusicSorter;
@@ -50,6 +51,8 @@ public final class MusicRepositoryImpl implements MusicRepository {
     private static final long API_TIMEOUT_SECONDS = 30L;
     private static final long LIKED_TTL_MS = 15 * 60 * 1000L;
     private static final long LIKED_FAILURE_BACKOFF_MS = 60 * 1000L;
+    private static final long RECENT_TTL_MS = 15 * 60 * 1000L;
+    private static final long RECENT_FAILURE_BACKOFF_MS = 60 * 1000L;
 
     private static final MusicRepositoryImpl INSTANCE = new MusicRepositoryImpl();
 
@@ -61,22 +64,31 @@ public final class MusicRepositoryImpl implements MusicRepository {
             new MutableStore<>(Collections.emptyList());
     private final MutableStore<List<MusicTrack>> emptyTracksStore =
             new MutableStore<>(Collections.emptyList());
+    private final MutableStore<List<Playlist>> recentPlaylistsStore =
+            new MutableStore<>(Collections.emptyList());
 
     private volatile List<MusicTrack> rawCachedTracks = Collections.emptyList();
     private volatile List<MusicTrack> rawLikedTracks = Collections.emptyList();
     private volatile List<Playlist> rawCachedPlaylists = Collections.emptyList();
+    private volatile List<Playlist> rawRecentPlaylists = Collections.emptyList();
     private volatile MusicRepository.SortMode sortMode = loadSortMode();
 
     private final Map<String, MutableStore<Boolean>> likedFlags = new ConcurrentHashMap<>();
     private final Set<String> likedIds = ConcurrentHashMap.newKeySet();
+    private final Set<Integer> likedLoadingGenerations = ConcurrentHashMap.newKeySet();
+    private final Set<Integer> recentLoadingGenerations = ConcurrentHashMap.newKeySet();
     private final Object likedLock = new Object();
     private final Object likedLoadLock = new Object();
-    private final AtomicBoolean likedLoading = new AtomicBoolean();
+    private final Object recentLock = new Object();
 
     private volatile boolean cacheLoaded;
     private volatile boolean likedIndexLoaded;
     private volatile boolean likedSynced;
     private volatile long lastLikedAttemptAt;
+    private volatile boolean recentSynced;
+    private volatile long lastRecentAttemptAt;
+    private volatile int activeAccount = Integer.MIN_VALUE;
+    private final AtomicInteger accountGeneration = new AtomicInteger();
 
     private MusicRepositoryImpl() {
     }
@@ -96,6 +108,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public void setSortMode(MusicRepository.SortMode mode) {
+        ensureAccount();
         MusicRepository.SortMode value = mode == null
                 ? MusicRepository.SortMode.DATE_ADDED : mode;
         sortMode = value;
@@ -132,8 +145,48 @@ public final class MusicRepositoryImpl implements MusicRepository {
         cachedPlaylistsStore.set(MusicSorter.sortPlaylists(rawCachedPlaylists, sortMode));
     }
 
+    /**
+     * BUG-54: the repository is a singleton, so all account-bound state must be reset when the
+     * active account changes. Generation lets late API callbacks detect that they are stale.
+     */
+    private int ensureAccount() {
+        int account = AccountManagerUtils.getUserId();
+        if (account == activeAccount) {
+            return account;
+        }
+        synchronized (likedLock) {
+            if (account == activeAccount) {
+                return account;
+            }
+            activeAccount = account;
+            accountGeneration.incrementAndGet();
+            cacheLoaded = false;
+            likedIndexLoaded = false;
+            likedSynced = false;
+            lastLikedAttemptAt = 0L;
+            likedIds.clear();
+            rawCachedTracks = Collections.emptyList();
+            rawLikedTracks = Collections.emptyList();
+            rawCachedPlaylists = Collections.emptyList();
+            publishCachedTracks();
+            publishLikedTracks();
+            publishCachedPlaylists();
+            for (MutableStore<Boolean> flag : likedFlags.values()) {
+                flag.set(false);
+            }
+            synchronized (recentLock) {
+                rawRecentPlaylists = Collections.emptyList();
+                recentPlaylistsStore.set(Collections.emptyList());
+                recentSynced = false;
+                lastRecentAttemptAt = 0L;
+            }
+        }
+        return account;
+    }
+
     @Override
     public Store<Boolean> isLiked(String trackId) {
+        ensureAccount();
         ensureLikedIndexLoaded();
         maybeRefreshLiked();
         String key = trackId == null ? "" : trackId;
@@ -142,18 +195,21 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public boolean isLikedNow(String trackId) {
+        ensureAccount();
         ensureLikedIndexLoaded();
         return trackId != null && !trackId.isEmpty() && likedIds.contains(trackId);
     }
 
     @Override
     public boolean hasSyncedLikes() {
+        ensureAccount();
         ensureLikedIndexLoaded();
         return likedSynced;
     }
 
     @Override
     public void like(MusicTrack track) {
+        final int account = ensureAccount();
         String id = idOf(track);
         ensureLikedIndexLoaded();
         if (id == null || likedIds.contains(id) || !NetworkUtils.isNetworkConnected()) {
@@ -161,12 +217,15 @@ public final class MusicRepositoryImpl implements MusicRepository {
         }
 
         VTExecutors.getIoExecutor().execute(() -> {
+            if (AccountManagerUtils.getUserId() != account) {
+                return;
+            }
             try {
                 new AudioAdd(track, null)
                         .a(new ApiCallback<Integer>() {
                             @Override
                             public void a(Integer result) {
-                                markLiked(track);
+                                markLiked(track, account);
                             }
 
                             @Override
@@ -183,6 +242,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public void unlike(MusicTrack track) {
+        final int account = ensureAccount();
         String id = idOf(track);
         ensureLikedIndexLoaded();
         if (id == null || !NetworkUtils.isNetworkConnected()) {
@@ -190,12 +250,15 @@ public final class MusicRepositoryImpl implements MusicRepository {
         }
 
         VTExecutors.getIoExecutor().execute(() -> {
+            if (AccountManagerUtils.getUserId() != account) {
+                return;
+            }
             try {
                 new AudioDelete(track)
                         .a(new ApiCallback<Boolean>() {
                             @Override
                             public void a(Boolean result) {
-                                markUnliked(track);
+                                markUnliked(track, account);
                             }
 
                             @Override
@@ -218,6 +281,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public void addToPlaylist(String playlistId, List<String> trackIds) {
+        final int account = ensureAccount();
         int[] ids = parsePlaylistId(playlistId);
         if (ids == null || trackIds == null || trackIds.isEmpty()) {
             return;
@@ -225,6 +289,9 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
         // TODO(MU-02): chunking and RateLimiter for bulk playlist operations.
         VTExecutors.getIoExecutor().execute(() -> {
+            if (AccountManagerUtils.getUserId() != account) {
+                return;
+            }
             try {
                 AudioAddToPlaylist.b builder = new AudioAddToPlaylist.b()
                         .a(ids[0])
@@ -267,19 +334,90 @@ public final class MusicRepositoryImpl implements MusicRepository {
     }
 
     @Override
+    public Store<List<Playlist>> recentPlaylists() {
+        ensureAccount();
+        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)) {
+            return recentPlaylistsStore;
+        }
+        refreshRecent(false);
+        return recentPlaylistsStore;
+    }
+
+    @Override
+    public void refreshRecentPlaylists() {
+        ensureAccount();
+        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)) {
+            return;
+        }
+        refreshRecent(true);
+    }
+
+    /**
+     * Recent playlists are account-scoped like liked tracks. A late response from account A is
+     * discarded by account/generation checks after an A→B switch.
+     */
+    private void refreshRecent(boolean force) {
+        final int account = ensureAccount();
+        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)
+                || !NetworkUtils.isNetworkConnected()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force) {
+            long wait = recentSynced ? RECENT_TTL_MS : RECENT_FAILURE_BACKOFF_MS;
+            if (lastRecentAttemptAt != 0L && now - lastRecentAttemptAt < wait) {
+                return;
+            }
+        }
+        final int generation = accountGeneration.get();
+        if (!recentLoadingGenerations.add(generation)) {
+            return;
+        }
+        lastRecentAttemptAt = now;
+        VTExecutors.getIoExecutor().execute(() -> {
+            try {
+                List<Playlist> playlists = MusicRecentApi.fetch();
+                if (AccountManagerUtils.getUserId() != account
+                        || accountGeneration.get() != generation) {
+                    return;
+                }
+                synchronized (recentLock) {
+                    if (activeAccount != account || accountGeneration.get() != generation) {
+                        return;
+                    }
+                    rawRecentPlaylists = Collections.unmodifiableList(new ArrayList<>(playlists));
+                    recentPlaylistsStore.set(rawRecentPlaylists);
+                    recentSynced = true;
+                }
+                VtLog.i(TAG, "recent playlists: " + playlists.size());
+            } catch (Throwable t) {
+                if (AccountManagerUtils.getUserId() == account
+                        && accountGeneration.get() == generation) {
+                    recentSynced = false;
+                }
+                VtLog.e(TAG, "recent playlists failed", t);
+            } finally {
+                recentLoadingGenerations.remove(generation);
+            }
+        });
+    }
+
+    @Override
     public void refreshLiked() {
+        final int account = ensureAccount();
+        final int generation = accountGeneration.get();
         ensureLikedIndexLoaded();
         if (!NetworkUtils.isNetworkConnected()) {
             return;
         }
-        if (!likedLoading.compareAndSet(false, true)) {
+        if (!likedLoadingGenerations.add(generation)) {
             return;
         }
 
         lastLikedAttemptAt = System.currentTimeMillis();
         VTExecutors.getIoExecutor().execute(() -> {
             try {
-                List<MusicTrack> tracks = loadLikedSync();
+                List<MusicTrack> tracks = loadLikedSync(account);
                 Set<String> ids = new HashSet<>();
                 for (MusicTrack track : tracks) {
                     String id = idOf(track);
@@ -287,10 +425,16 @@ public final class MusicRepositoryImpl implements MusicRepository {
                         ids.add(id);
                     }
                 }
-                MusicLikesDb.get().replaceAll(
-                        AccountManagerUtils.getUserId(), ids, System.currentTimeMillis());
+                if (AccountManagerUtils.getUserId() != account
+                        || accountGeneration.get() != generation) {
+                    return;
+                }
+                MusicLikesDb.get().replaceAll(account, ids, System.currentTimeMillis());
 
                 synchronized (likedLock) {
+                    if (activeAccount != account || accountGeneration.get() != generation) {
+                        return;
+                    }
                     likedIds.clear();
                     likedIds.addAll(ids);
                     rawLikedTracks = Collections.unmodifiableList(new ArrayList<>(tracks));
@@ -304,13 +448,14 @@ public final class MusicRepositoryImpl implements MusicRepository {
             } catch (Throwable t) {
                 VtLog.e(TAG, "refreshLiked failed", t);
             } finally {
-                likedLoading.set(false);
+                likedLoadingGenerations.remove(generation);
             }
         });
     }
 
     @Override
     public long cachedTrackCount() {
+        ensureAccount();
         try {
             return MusicCacheImpl.getTracksCount();
         } catch (Throwable t) {
@@ -321,6 +466,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public boolean isCacheEmpty() {
+        ensureAccount();
         try {
             return MusicCacheImpl.isEmpty();
         } catch (Throwable t) {
@@ -331,6 +477,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public boolean hasCachedPlaylists() {
+        ensureAccount();
         try {
             return MusicCacheImpl.hasPlaylist();
         } catch (Throwable t) {
@@ -341,6 +488,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public boolean isCachedTrack(String trackId) {
+        ensureAccount();
         try {
             return trackId != null && MusicCacheImpl.isCachedTrack(trackId);
         } catch (Throwable t) {
@@ -351,6 +499,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public boolean isCachedPlaylist(String playlistId) {
+        ensureAccount();
         int[] ids = parsePlaylistId(playlistId);
         if (ids == null) {
             return false;
@@ -366,6 +515,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public boolean isOwnCachePlaylistEmpty() {
+        ensureAccount();
         try {
             return PlaylistCacheDbDelegate.isPlaylistEmpty(
                     AndroidUtils.getGlobalContext(), ownCachePlaylistId());
@@ -377,6 +527,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public List<String> allCachedPlaylistIds() {
+        ensureAccount();
         try {
             return PlaylistCacheDbDelegate.getAllPlaylistIds(AndroidUtils.getGlobalContext());
         } catch (Throwable t) {
@@ -399,6 +550,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public List<Playlist> cachedPlaylistsNow() {
+        int account = ensureAccount();
         List<Playlist> playlists;
         try {
             playlists = MusicCacheImpl.getPlaylists();
@@ -409,6 +561,10 @@ public final class MusicRepositoryImpl implements MusicRepository {
         if (playlists == null) {
             playlists = Collections.emptyList();
         }
+        if (AccountManagerUtils.getUserId() != account) {
+            ensureAccount();
+            return Collections.emptyList();
+        }
         rawCachedPlaylists = Collections.unmodifiableList(new ArrayList<>(playlists));
         publishCachedPlaylists();
         return MusicSorter.sortPlaylists(rawCachedPlaylists, sortMode);
@@ -416,6 +572,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public List<MusicTrack> cachedPlaylistTracks(String playlistId) {
+        int account = ensureAccount();
         int[] ids = parsePlaylistId(playlistId);
         if (ids == null) {
             return Collections.emptyList();
@@ -423,6 +580,10 @@ public final class MusicRepositoryImpl implements MusicRepository {
         try {
             List<MusicTrack> tracks = MusicCacheImpl.getPlaylistSongs(
                     String.valueOf(ids[0]), String.valueOf(ids[1]));
+            if (AccountManagerUtils.getUserId() != account) {
+                ensureAccount();
+                return Collections.emptyList();
+            }
             return MusicSorter.sortTracks(
                     tracks == null ? Collections.emptyList() : tracks, sortMode);
         } catch (Throwable t) {
@@ -433,11 +594,17 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public Playlist cachedPlaylist(String playlistId) {
+        int account = ensureAccount();
         if (parsePlaylistId(playlistId) == null) {
             return null;
         }
         try {
-            return MusicCacheImpl.getPlaylistById(playlistId);
+            Playlist playlist = MusicCacheImpl.getPlaylistById(playlistId);
+            if (AccountManagerUtils.getUserId() != account) {
+                ensureAccount();
+                return null;
+            }
+            return playlist;
         } catch (Throwable t) {
             VtLog.e(TAG, "cachedPlaylist failed", t);
             return null;
@@ -446,16 +613,23 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public String ownCachePlaylistId() {
-        return AccountManagerUtils.getUserId() + "_-1";
+        return ensureAccount() + "_-1";
     }
 
     @Override
     public void removeCachedTrack(String trackId) {
+        ensureAccount();
         if (trackId == null || trackId.isEmpty()) {
             return;
         }
         try {
-            MusicCacheImpl.removeTrack(trackId);
+            String ownCache = ownCachePlaylistId();
+            PlaylistCacheDbDelegate.removeTrackFromPlaylist(
+                    AndroidUtils.getGlobalContext(), ownCache, trackId);
+            if (!PlaylistCacheDbDelegate.isTrackReferenced(
+                    AndroidUtils.getGlobalContext(), trackId)) {
+                MusicCacheImpl.removeTrack(trackId);
+            }
         } catch (Throwable t) {
             VtLog.e(TAG, "removeCachedTrack failed", t);
         } finally {
@@ -465,6 +639,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public void removeCachedPlaylist(String playlistId) {
+        ensureAccount();
         if (parsePlaylistId(playlistId) == null) {
             return;
         }
@@ -479,6 +654,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public void removeAllCachedPlaylists() {
+        ensureAccount();
         try {
             PlaylistCacheDbDelegate.removeAllPlaylists(AndroidUtils.getGlobalContext());
         } catch (Throwable t) {
@@ -490,6 +666,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public void clearOwnCachedTracks() {
+        ensureAccount();
         try {
             PlaylistCacheDbDelegate.deletePlaylist(
                     AndroidUtils.getGlobalContext(), ownCachePlaylistId());
@@ -502,10 +679,12 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public void invalidateCache() {
+        ensureAccount();
         cacheLoaded = false;
     }
 
     private synchronized void ensureCacheLoaded() {
+        int account = ensureAccount();
         if (cacheLoaded) {
             return;
         }
@@ -520,6 +699,10 @@ public final class MusicRepositoryImpl implements MusicRepository {
         if (tracks == null) {
             tracks = Collections.emptyList();
         }
+        if (AccountManagerUtils.getUserId() != account) {
+            ensureAccount();
+            return;
+        }
         rawCachedTracks = Collections.unmodifiableList(new ArrayList<>(tracks));
         publishCachedTracks();
         cachedPlaylistsNow();
@@ -527,24 +710,33 @@ public final class MusicRepositoryImpl implements MusicRepository {
     }
 
     private void ensureLikedIndexLoaded() {
+        int account = ensureAccount();
         if (likedIndexLoaded) {
             return;
         }
         synchronized (likedLoadLock) {
+            account = ensureAccount();
             if (likedIndexLoaded) {
                 return;
             }
             Set<String> ids = Collections.emptySet();
+            boolean synced = false;
             try {
-                int account = AccountManagerUtils.getUserId();
                 ids = MusicLikesDb.get().ids(account);
-                likedSynced = MusicLikesDb.get().syncedAt(account) > 0L;
+                synced = MusicLikesDb.get().syncedAt(account) > 0L;
             } catch (Throwable t) {
                 VtLog.e(TAG, "liked index load failed", t);
             }
+            if (AccountManagerUtils.getUserId() != account) {
+                return;
+            }
             synchronized (likedLock) {
+                if (activeAccount != account) {
+                    return;
+                }
                 likedIds.clear();
                 likedIds.addAll(ids);
+                likedSynced = synced;
                 for (Map.Entry<String, MutableStore<Boolean>> entry : likedFlags.entrySet()) {
                     entry.getValue().set(likedIds.contains(entry.getKey()));
                 }
@@ -554,6 +746,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
     }
 
     private void maybeRefreshLiked() {
+        ensureAccount();
         if (!NetworkUtils.isNetworkConnected()) {
             return;
         }
@@ -577,8 +770,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
         refreshLiked();
     }
 
-    private List<MusicTrack> loadLikedSync() throws Exception {
-        int userId = AccountManagerUtils.getUserId();
+    private List<MusicTrack> loadLikedSync(int userId) throws Exception {
         if (userId == 0) {
             return Collections.emptyList();
         }
@@ -627,12 +819,22 @@ public final class MusicRepositoryImpl implements MusicRepository {
     }
 
     void markLiked(MusicTrack track) {
+        markLiked(track, AccountManagerUtils.getUserId());
+    }
+
+    void markLiked(MusicTrack track, int account) {
         String id = idOf(track);
-        if (id == null) {
+        if (id == null || account == 0) {
             return;
         }
-        final int account = AccountManagerUtils.getUserId();
+        persistLiked(account, id, true);
+        if (ensureAccount() != account) {
+            return;
+        }
         synchronized (likedLock) {
+            if (activeAccount != account) {
+                return;
+            }
             likedIds.add(id);
             likedIndexLoaded = true;
             MutableStore<Boolean> flag = likedFlags.get(id);
@@ -643,7 +845,6 @@ public final class MusicRepositoryImpl implements MusicRepository {
             List<MusicTrack> current = new ArrayList<>(rawLikedTracks);
             for (MusicTrack existing : current) {
                 if (id.equals(idOf(existing))) {
-                    persistLiked(account, id, true);
                     return;
                 }
             }
@@ -651,16 +852,25 @@ public final class MusicRepositoryImpl implements MusicRepository {
             rawLikedTracks = Collections.unmodifiableList(current);
             publishLikedTracks();
         }
-        persistLiked(account, id, true);
     }
 
     void markUnliked(MusicTrack track) {
+        markUnliked(track, AccountManagerUtils.getUserId());
+    }
+
+    void markUnliked(MusicTrack track, int account) {
         String id = idOf(track);
-        if (id == null) {
+        if (id == null || account == 0) {
             return;
         }
-        final int account = AccountManagerUtils.getUserId();
+        persistLiked(account, id, false);
+        if (ensureAccount() != account) {
+            return;
+        }
         synchronized (likedLock) {
+            if (activeAccount != account) {
+                return;
+            }
             likedIds.remove(id);
             likedIndexLoaded = true;
             MutableStore<Boolean> flag = likedFlags.get(id);
@@ -677,7 +887,6 @@ public final class MusicRepositoryImpl implements MusicRepository {
             rawLikedTracks = Collections.unmodifiableList(current);
             publishLikedTracks();
         }
-        persistLiked(account, id, false);
     }
 
     private static void persistLiked(int account, String trackId, boolean liked) {

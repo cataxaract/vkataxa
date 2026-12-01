@@ -43,6 +43,10 @@ public interface MusicRepository {
 
     Store<List<MusicTrack>> latestByArtist(String artistId, int limit);
 
+    Store<List<Playlist>> recentPlaylists();
+
+    void refreshRecentPlaylists();
+
     void refreshLiked();
 
     long cachedTrackCount();

@@ -188,7 +188,7 @@ public final class SpotifyApi {
             response.close();
 
             if (code < 200 || code >= 300) {
-                throw new IOException("Spotify HTTP " + code + ": " + raw);
+                throw new IOException("Spotify HTTP " + code + SpotifyErrors.describe(raw));
             }
             return raw;
         }

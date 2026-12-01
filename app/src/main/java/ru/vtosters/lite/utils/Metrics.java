@@ -5,7 +5,6 @@ import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.os.Build;
-import android.util.Log;
 import com.vk.core.network.Network;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -101,7 +100,7 @@ public class Metrics {
 
             @Override
             public void a(Call call, Response response) throws IOException {
-                Log.d("Metrics", response.a().g());
+                response.close();
             }
         });
     }

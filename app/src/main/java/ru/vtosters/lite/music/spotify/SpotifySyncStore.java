@@ -4,6 +4,7 @@ import android.content.Context;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ru.vtosters.lite.utils.AccountManagerUtils;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -22,6 +23,8 @@ public final class SpotifySyncStore {
     }
 
     public static final class Entry {
+        /** BUG-55: owner of this mapping is the account that launched the import. */
+        public int account;
         public String spotifyId;
         public String name;
         public int vkOwnerId;
@@ -35,30 +38,56 @@ public final class SpotifySyncStore {
     }
 
     public static List<Entry> all(Context context) {
+        int account = AccountManagerUtils.getUserId();
+        if (account == 0) {
+            return new ArrayList<>();
+        }
         synchronized (LOCK) {
-            Map<String, Entry> map = read(context);
-            return new ArrayList<>(map.values());
+            List<Entry> result = new ArrayList<>();
+            for (Entry entry : read(context).values()) {
+                if (entry.account == account) {
+                    result.add(entry);
+                }
+            }
+            return result;
         }
     }
 
     public static Entry get(Context context, String spotifyId) {
+        int account = AccountManagerUtils.getUserId();
+        if (account == 0) {
+            return null;
+        }
         synchronized (LOCK) {
-            return read(context).get(spotifyId);
+            Entry entry = read(context).get(account + "|" + spotifyId);
+            return entry != null && entry.account == account ? entry : null;
         }
     }
 
     public static void put(Context context, Entry entry) {
+        if (entry == null) {
+            return;
+        }
+        int account = entry.account > 0 ? entry.account : AccountManagerUtils.getUserId();
+        if (account == 0) {
+            return;
+        }
+        entry.account = account;
         synchronized (LOCK) {
             Map<String, Entry> map = read(context);
-            map.put(entry.spotifyId, entry);
+            map.put(account + "|" + entry.spotifyId, entry);
             write(context, map);
         }
     }
 
     public static void remove(Context context, String spotifyId) {
+        int account = AccountManagerUtils.getUserId();
+        if (account == 0) {
+            return;
+        }
         synchronized (LOCK) {
             Map<String, Entry> map = read(context);
-            map.remove(spotifyId);
+            map.remove(account + "|" + spotifyId);
             write(context, map);
         }
     }
@@ -94,6 +123,7 @@ public final class SpotifySyncStore {
                 }
 
                 Entry entry = new Entry();
+                entry.account = item.optInt("account", 0);
                 entry.spotifyId = item.optString("spotify_id", "");
                 entry.name = item.optString("name", "");
                 entry.vkOwnerId = item.optInt("vk_owner_id", 0);
@@ -110,7 +140,7 @@ public final class SpotifySyncStore {
                 }
 
                 if (!entry.spotifyId.isEmpty()) {
-                    result.put(entry.spotifyId, entry);
+                    result.put(entry.account + "|" + entry.spotifyId, entry);
                 }
             }
         } catch (Exception ignored) {
@@ -124,6 +154,7 @@ public final class SpotifySyncStore {
             JSONArray items = new JSONArray();
             for (Entry entry : map.values()) {
                 JSONObject item = new JSONObject();
+                item.put("account", entry.account);
                 item.put("spotify_id", entry.spotifyId);
                 item.put("name", entry.name);
                 item.put("vk_owner_id", entry.vkOwnerId);

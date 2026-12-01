@@ -34,11 +34,11 @@ public class GzipDecompressor {
         String encoding = response.a("Content-Encoding");
         if (encoding != null && encoding.equals("gzip")) {
             // Decompress the response body
-            Log.d("GZIP", "true, link " + response.o().g());
+            Log.d("GZIP", "gzip response");
             return GzipDecompressor.decompress(response.a().b());
         } else {
             // Retrieve the response body directly
-            Log.d("GZIP", "false, link " + response.o().g());
+            Log.d("GZIP", "plain response");
             return response.a().g();
         }
     }

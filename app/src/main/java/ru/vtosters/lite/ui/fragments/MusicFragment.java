@@ -33,15 +33,18 @@ import ru.vtosters.lite.music.spotify.SpotifyImportActivity;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
 import ru.vtosters.lite.ui.PreferenceFragmentUtils;
+import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.lite.utils.LifecycleUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -539,13 +542,13 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
 
         final AlertDialog[] dialogRef = new AlertDialog[1];
         Runnable updateCount = () -> {
-            int count = 0;
+            List<DedupeSelection> selected = new ArrayList<>();
             for (DedupeSelection selection : selections) {
                 if (selection.selected) {
-                    count++;
+                    selected.add(selection);
                 }
             }
-            delete.setText("Удалить выбранные (" + count + ")");
+            delete.setText("Удалить выбранные (" + uniqueSelections(selected).size() + ")");
         };
 
         for (MusicDedupe.Section section : report.sections) {
@@ -618,20 +621,29 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
                 AndroidUtils.sendToast("Ничего не выбрано");
                 return;
             }
+            if (!isCurrentAccount(chosen)) {
+                AndroidUtils.sendToast("Аккаунт изменился — повторите поиск повторов");
+                return;
+            }
+            if (removesAllDistinct(chosen)) {
+                AndroidUtils.sendToast("Нельзя удалить все версии трека — оставьте хотя бы одну");
+                return;
+            }
             confirmDedupeDelete(ctx, chosen, dialogRef[0]);
         });
     }
 
     private void confirmDedupeDelete(Context ctx, List<DedupeSelection> chosen,
                                      AlertDialog selectionDialog) {
+        List<DedupeSelection> unique = uniqueSelections(chosen);
         Map<String, Integer> counts = new LinkedHashMap<>();
-        for (DedupeSelection selection : chosen) {
+        for (DedupeSelection selection : unique) {
             String name = selection.section.myMusic
                     ? "Моя музыка" : "Плейлист " + selection.section.name;
             counts.merge(name, 1, Integer::sum);
         }
         StringBuilder message = new StringBuilder("Будет удалено ")
-                .append(chosen.size()).append(" трек(ов):\n");
+                .append(unique.size()).append(" трек(ов):\n");
         for (Map.Entry<String, Integer> entry : counts.entrySet()) {
             message.append("• ").append(entry.getKey()).append(": ")
                     .append(entry.getValue()).append('\n');
@@ -653,6 +665,14 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
     }
 
     private void startDedupeDeletion(Context ctx, List<DedupeSelection> chosen) {
+        if (!isCurrentAccount(chosen)) {
+            AndroidUtils.sendToast("Аккаунт изменился — повторите поиск повторов");
+            return;
+        }
+        if (removesAllDistinct(chosen)) {
+            AndroidUtils.sendToast("Нельзя удалить все версии трека — оставьте хотя бы одну");
+            return;
+        }
         Map<MusicDedupe.Section, DeleteGroup> grouped = new LinkedHashMap<>();
         for (DedupeSelection selection : chosen) {
             DeleteGroup group = grouped.get(selection.section);
@@ -660,7 +680,9 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
                 group = new DeleteGroup(selection.section);
                 grouped.put(selection.section, group);
             }
-            group.tracks.add(selection.track);
+            if (group.seen.add(uid(selection.track))) {
+                group.tracks.add(selection.track);
+            }
         }
         List<DeleteGroup> groups = new ArrayList<>(grouped.values());
         AndroidUtils.sendToast("Удаляем выбранные треки...");
@@ -674,6 +696,10 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
             return;
         }
         DeleteGroup group = groups.get(index);
+        if (group.section.account != AccountManagerUtils.getUserId()) {
+            AndroidUtils.sendToast("Аккаунт изменился — удаление остановлено");
+            return;
+        }
         MusicBulkService.Action action = group.section.myMusic
                 ? MusicBulkService.Action.REMOVE_FROM_MY_MUSIC
                 : MusicBulkService.Action.REMOVE_FROM_PLAYLIST;
@@ -710,6 +736,58 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
         return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
     }
 
+    private static List<DedupeSelection> uniqueSelections(List<DedupeSelection> selections) {
+        List<DedupeSelection> result = new ArrayList<>();
+        Map<MusicDedupe.Section, Set<String>> seen = new LinkedHashMap<>();
+        for (DedupeSelection selection : selections) {
+            Set<String> uids = seen.computeIfAbsent(selection.section, ignored -> new HashSet<>());
+            if (uids.add(uid(selection.track))) {
+                result.add(selection);
+            }
+        }
+        return result;
+    }
+
+    private static boolean removesAllDistinct(List<DedupeSelection> selections) {
+        Map<MusicDedupe.Section, Set<String>> selected = new LinkedHashMap<>();
+        for (DedupeSelection selection : selections) {
+            selected.computeIfAbsent(selection.section, ignored -> new HashSet<>())
+                    .add(uid(selection.track));
+        }
+        for (Map.Entry<MusicDedupe.Section, Set<String>> entry : selected.entrySet()) {
+            List<MusicDedupe.Group> groups = new ArrayList<>(entry.getKey().exact);
+            groups.addAll(entry.getKey().similar);
+            for (MusicDedupe.Group group : groups) {
+                Set<String> groupUids = new HashSet<>();
+                for (MusicTrack track : group.tracks) {
+                    groupUids.add(uid(track));
+                }
+                if (!groupUids.isEmpty() && entry.getValue().containsAll(groupUids)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isCurrentAccount(List<DedupeSelection> selections) {
+        int account = AccountManagerUtils.getUserId();
+        if (account == 0) {
+            return false;
+        }
+        for (DedupeSelection selection : selections) {
+            if (selection.section.account != account) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String uid(MusicTrack track) {
+        String uid = track == null ? null : track.y1();
+        return uid == null ? "" : uid;
+    }
+
     private static final class DedupeSelection {
         final MusicDedupe.Section section;
         final MusicTrack track;
@@ -724,6 +802,7 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
     private static final class DeleteGroup {
         final MusicDedupe.Section section;
         final List<MusicTrack> tracks = new ArrayList<>();
+        final Set<String> seen = new HashSet<>();
 
         DeleteGroup(MusicDedupe.Section section) {
             this.section = section;

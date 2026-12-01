@@ -2,7 +2,6 @@ package ru.vtosters.lite.ui.fragments;
 
 import android.content.Context;
 import android.os.Bundle;
-import android.util.Log;
 import android.view.Gravity;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -114,8 +113,6 @@ public class MediaFragment extends TrackedMaterialPreferenceToolbarFragment {
                 } else {
                     requireActivity().runOnUiThread(() -> AndroidUtils.sendToast(requireContext().getString(R.string.delete_video_history_error)));
                 }
-
-                Log.d("VideoHistory", response.toString());
             } catch (Exception e) {
                 e.printStackTrace();
             }

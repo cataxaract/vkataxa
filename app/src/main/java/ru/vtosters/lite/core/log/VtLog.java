@@ -16,8 +16,9 @@ public final class VtLog {
     private static final int MAX_PER_WINDOW = 20;
     private static final long WINDOW_MS = 60_000L;
 
-    private static final Pattern ACCESS_TOKEN = Pattern.compile("(access_token=)[^&\\s\"']+");
-    private static final Pattern BEARER = Pattern.compile("(Bearer\\s+)[A-Za-z0-9._~+/=-]+");
+    private static final Pattern SECRET_PARAM = Pattern.compile(
+            "(?i)(\\b(?:access_token|refresh_token|client_secret|session_key|password|token|sk)\\b[\"']?\\s*[=:]\\s*[\"']?)[^&\\s\"']+");
+    private static final Pattern BEARER = Pattern.compile("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]+");
     private static final Pattern PHONE = Pattern.compile("(?<!\\d)(\\+?\\d[\\d\\s()\\-]{8,}\\d)(?!\\d)");
 
     private static final ConcurrentHashMap<String, Counter> COUNTERS = new ConcurrentHashMap<>();
@@ -50,23 +51,22 @@ public final class VtLog {
         if (!allow(safeTag)) {
             return;
         }
-        String text = redact(msg);
         try {
-            if (t == null) {
-                Log.println(priority, safeTag, text);
-            } else {
-                Log.println(priority, safeTag, text + "\n" + Log.getStackTraceString(t));
+            String text = redact(msg);
+            if (t != null) {
+                text = text + "\n" + redact(Log.getStackTraceString(t));
             }
+            Log.println(priority, safeTag, text);
         } catch (Throwable ignored) {
             // logging must never break the caller
         }
     }
 
-    static String redact(String msg) {
+    public static String redact(String msg) {
         if (msg == null) {
             return "null";
         }
-        String result = ACCESS_TOKEN.matcher(msg).replaceAll("$1***");
+        String result = SECRET_PARAM.matcher(msg).replaceAll("$1***");
         result = BEARER.matcher(result).replaceAll("$1***");
         result = PHONE.matcher(result).replaceAll("***");
         return result;

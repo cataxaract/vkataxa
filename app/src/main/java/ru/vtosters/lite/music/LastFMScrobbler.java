@@ -116,7 +116,6 @@ public class LastFMScrobbler {
             @Override
             public void a(Call call, Response response) throws IOException {
                 Log.d("Scrobbler", "Scrobbled: " + artist + " - " + title);
-                Log.d("Scrobbler", "Response scrobble: " + response.a().g());
             }
         });
     }
@@ -146,7 +145,6 @@ public class LastFMScrobbler {
                     var resBody = response.a().g();
                     var json = new JSONObject(resBody);
                     fetchSession(json);
-                    Log.d("Scrobbler", "Auth response " + resBody);
                 } catch (JSONException e) {
                     Log.d("Scrobbler", "Auth failed", e);
                 }
@@ -199,7 +197,7 @@ public class LastFMScrobbler {
 
         AndroidUtils.sendToast("Успешный вход");
 
-        Log.d("Scrobbler", "Auth success as " + name + ", key " + key);
+        Log.d("Scrobbler", "Auth success as " + name);
     }
 
     public static void logout() {

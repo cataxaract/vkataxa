@@ -69,9 +69,14 @@ public class AudioDownloader {
 
     public static void cacheTrack(MusicTrack track) {
         String trackId = LibVKXClient.asId(track);
+        String ownCache = AccountManagerUtils.getUserId() + "_-1";
+        var context = AndroidUtils.getGlobalContext();
 
-        if (MusicCacheImpl.isCachedTrack(trackId)) {
-            MusicCacheImpl.removeTrack(trackId);
+        if (PlaylistCacheDbDelegate.isTrackInPlaylist(context, ownCache, trackId)) {
+            PlaylistCacheDbDelegate.removeTrackFromPlaylist(context, ownCache, trackId);
+            if (!PlaylistCacheDbDelegate.isTrackReferenced(context, trackId)) {
+                MusicCacheImpl.removeTrack(trackId);
+            }
             AndroidUtils.sendToast(AndroidUtils.getString("audio_deleted_from_cache"));
         } else {
             File trackFile = MusicCacheFilesHook.getTrackFile(trackId);
@@ -83,6 +88,7 @@ public class AudioDownloader {
     }
 
     public static void cachePlaylist(Playlist playlist) {
+        final int account = AccountManagerUtils.getUserId();
         List<MusicTrack> tracks = PlaylistConverter.getPlaylist(playlist);
 
         int notificationId = playlist.g.hashCode();
@@ -99,7 +105,10 @@ public class AudioDownloader {
 
                 @Override
                 public void onSuccess() {
-                    PlaylistCacheDbDelegate.addPlaylist(AndroidUtils.getGlobalContext(), playlist);
+                    if (account != 0) {
+                        PlaylistCacheDbDelegate.addPlaylist(
+                                AndroidUtils.getGlobalContext(), playlist, account);
+                    }
 
                     Log.d("Playlist", "adding to cache with thumbs " + playlist.v1());
                 }
@@ -115,7 +124,9 @@ public class AudioDownloader {
                 }
             }, playlist);
         } else {
-            PlaylistCacheDbDelegate.addPlaylist(AndroidUtils.getGlobalContext(), playlist);
+            if (account != 0) {
+                PlaylistCacheDbDelegate.addPlaylist(AndroidUtils.getGlobalContext(), playlist, account);
+            }
 
             Log.d("Playlist", "adding to cache without thumbs " + playlist.a);
         }

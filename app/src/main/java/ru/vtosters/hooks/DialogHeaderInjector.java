@@ -69,10 +69,6 @@ public class DialogHeaderInjector {
                 DeletedMessagesHook.confirmClearDeletedMessages(LifecycleUtils.getCurrentActivity(), peerId);
                 return true;
             }
-            case STAT -> {
-                Requests.hookDialogInfo(dialog);
-                return true;
-            }
         }
 
         return false;

@@ -1,3 +1,32 @@
+## v1.1.5
+
+### Security
+- VK access tokens no longer appear in URLs: the `vkscripts.ru` STAT webview was removed and `AudioGet` no longer sends `access_key=<token>`; tokens stay in `Authorization` headers.
+- `VtLog` now redacts stack traces and JSON/query secrets (`access_token`, `refresh_token`, `client_secret`, `session_key`, `password`, `token`, `sk`); `CrashReporter` sanitizes saved/uploaded crash logs. Last.fm no longer logs its session key or raw auth response; Spotify exceptions no longer include raw response bodies.
+- VK Me OAuth credentials moved from the URL query to a POST form body.
+
+### Fixed
+- BUG-51: local imports remember the selected track set in `music_import.db` v6 and resume only that set; legacy jobs without a set require an explicit selection.
+- BUG-52: sync keeps the previous source→VK mapping when a match misses; a VK track is removed only when its source disappeared or was remapped.
+- BUG-53: dedupe refuses to delete the last distinct UID in a group, deduplicates commands per UID, and blocks a stale plan after an account switch.
+- BUG-54: cache and repository state are account-scoped. `PlaylistCacheDb` v3 stores a nullable account column, legacy rows are preserved but not attributed, cached playlist queries/deletes are account-filtered, and downloader membership is written to the launching account. A→B→A and late callbacks no longer mix state; shared files are removed only when unreferenced.
+- BUG-48/BUG-55: sync/import journal, items and Spotify mapping are scoped to the account that launched the import; the target playlist owner is used only for VK API calls.
+- BUG-44/BUG-47/BUG-56: a 30-second add timeout no longer refunds the hourly budget (conservative), a CSV resume locks other actions until parsing finishes, and an operation token prevents late callbacks from changing a newer import. Adds require a persisted budget reservation and intent.
+
+### Added
+- Backend for the future “Недавнее” music section (UI-MU-05): `MusicRepository.recentPlaylists()` / `refreshRecentPlaylists()` behind `music_recent` (off by default). The server recent feed returns tracks; their unique album/playlist-like objects are exposed (limit 20, account-scoped, 15-minute TTL). This is not guaranteed to be the original playback playlist and the UI section is not added yet.
+
+### Verified
+- `compileDevJavaWithJavac` and `buildVTLDev` succeed; APK installed over the previous build on the test device. App launch, Music home, My Music, Playlists, track action sheet and Settings open without a FATAL exception.
+- Synthetic sqlite migrations v5→v6 (`music_import.db`) and v2→v3 (`vt_lite_cache_playlists.db`) preserve jobs/legacy rows; sync and dedupe scenario tables were checked.
+
+### Known limitations
+- Full runtime acceptance was not run: A→B→A switching, resume-import, real sync, dedupe deletion, STAT/VKMe scenarios, owner-target imports, and timeout/cancel late callbacks still need a controlled test account/playlist.
+- Legacy cache and Spotify mapping rows with an unknown account are preserved but hidden; there is no “claim legacy” UI yet.
+- `music_recent` is backend-only; UI-MU-05 is still TODO. The recent source is the album/playlist of recent tracks, not a guaranteed launch-playlist history.
+- `MusicCacheDb`/`isCachedTrack` and the LibVKX cache count remain shared across accounts; account scoping covers playlist membership, repository state and removals.
+- APK metadata remains VK 5.56.1 (4839); the mod release is 1.1.5.
+
 ## v1.1.4
 
 ### Added

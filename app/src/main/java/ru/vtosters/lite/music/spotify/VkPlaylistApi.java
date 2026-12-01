@@ -1,7 +1,6 @@
 package ru.vtosters.lite.music.spotify;
 
 import android.content.Context;
-import android.util.Log;
 
 import com.vk.api.audio.AudioAdd;
 import com.vk.api.audio.AudioAddToPlaylist;
@@ -29,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import ru.vtosters.hooks.other.Preferences;
+import ru.vtosters.lite.core.log.VtLog;
 import ru.vtosters.lite.core.net.RateLimiter;
 import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
@@ -194,19 +194,19 @@ final class VkPlaylistApi {
             }
             return results;
         } catch (VKApiExecutionException error) {
-            Log.d(TAG, "execute failed code=" + error.d() + " msg=" + error.getMessage());
+            VtLog.w(TAG, "execute failed code=" + error.d());
             if (error.d() == 14) {
                 throw error;
             }
             return null;
         } catch (Exception error) {
-            Log.d(TAG, "execute failed: " + error);
+            VtLog.w(TAG, "execute failed", error);
             if (isCaptchaFailure(error)) {
                 throw error;
             }
             return null;
         } catch (Throwable error) {
-            Log.d(TAG, "execute crashed: " + error);
+            VtLog.w(TAG, "execute crashed", error);
             return null;
         }
     }
@@ -292,6 +292,7 @@ final class VkPlaylistApi {
             List<MusicTrack> chunk = new ArrayList<>(tracks.subList(start, end));
             long budgetGroup = reserveAddBudget(chunk.size());
             boolean added = false;
+            boolean timedOut = false;
             try {
                 LIMITER.acquire();
                 AudioAddToPlaylist.b builder = new AudioAddToPlaylist.b()
@@ -319,9 +320,13 @@ final class VkPlaylistApi {
 
                 await(latch, error);
                 added = true;
+            } catch (ApiTimeoutException e) {
+                // BUG-44: the add may have completed server-side; do not refund on timeout.
+                timedOut = true;
+                throw e;
             } finally {
-                // BUG-27: a failed/timeout chunk must not consume the hourly quota.
-                if (!added) {
+                // BUG-27: explicit failures refund; timeouts are conservative.
+                if (!added && !timedOut) {
                     refundAddBudget(budgetGroup);
                 }
             }
@@ -453,6 +458,7 @@ final class VkPlaylistApi {
 
         long budgetGroup = reserveAddBudget(1);
         boolean added = false;
+        boolean timedOut = false;
         try {
             LIMITER.acquire();
             new AudioAdd(track, null)
@@ -472,9 +478,13 @@ final class VkPlaylistApi {
 
             await(latch, error);
             added = true;
+        } catch (ApiTimeoutException e) {
+            // BUG-44: a late success may still land; keep the quota reserved.
+            timedOut = true;
+            throw e;
         } finally {
-            // BUG-27: a failed/timeout add must not consume the hourly quota.
-            if (!added) {
+            // BUG-27: explicit failures refund; timeouts are conservative.
+            if (!added && !timedOut) {
                 refundAddBudget(budgetGroup);
             }
         }
@@ -490,7 +500,7 @@ final class VkPlaylistApi {
         }
         Context context = AndroidUtils.getGlobalContext();
         if (context == null) {
-            return 0L;
+            throw new IllegalStateException("add budget unavailable: no context");
         }
         try {
             return ImportProgressDb.get(context).budgetReserve(
@@ -498,8 +508,9 @@ final class VkPlaylistApi {
         } catch (ImportBudgetExceededException error) {
             throw error;
         } catch (Throwable error) {
-            Log.w(TAG, "add budget unavailable: " + error);
-            return 0L;
+            // BUG-56: never add without a persisted reservation.
+            VtLog.w(TAG, "add budget unavailable", error);
+            throw new IllegalStateException("add budget unavailable", error);
         }
     }
 
@@ -514,7 +525,7 @@ final class VkPlaylistApi {
         try {
             ImportProgressDb.get(context).budgetRefund(group);
         } catch (Throwable error) {
-            Log.w(TAG, "add budget refund failed: " + error);
+            VtLog.w(TAG, "add budget refund failed", error);
         }
     }
 
@@ -527,9 +538,15 @@ final class VkPlaylistApi {
         }
     }
 
+    static final class ApiTimeoutException extends Exception {
+        ApiTimeoutException(String message) {
+            super(message);
+        }
+    }
+
     private static void await(CountDownLatch latch, AtomicReference<Throwable> error) throws Exception {
         if (!latch.await(30, TimeUnit.SECONDS)) {
-            throw new IllegalStateException("VK API timeout");
+            throw new ApiTimeoutException("VK API timeout");
         }
         Throwable throwable = error.get();
         if (throwable instanceof VKApiExecutionException) {

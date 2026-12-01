@@ -1,24 +1,19 @@
 package ru.vtosters.lite.dialogs;
 
 import com.vk.core.network.Network;
-import com.vk.core.util.LangUtils;
 import com.vk.im.engine.models.dialogs.Dialog;
 import com.vk.im.engine.models.messages.Msg;
 import com.vk.im.engine.utils.ImDialogsUtils;
 import okhttp3.Headers;
-import ru.vtosters.hooks.other.ThemesUtils;
 import ru.vtosters.lite.concurrent.VTExecutors;
 import ru.vtosters.lite.net.Request;
 import ru.vtosters.lite.proxy.ProxyUtils;
 import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
-import ru.vtosters.lite.utils.LifecycleUtils;
 
 import java.io.IOException;
 
 import static com.vk.core.network.Network.ClientType.CLIENT_API;
-import static ru.vtosters.lite.proxy.ProxyUtils.getApi;
-import static ru.vtosters.lite.utils.AccountManagerUtils.getUserToken;
 
 public class Requests {
     public static void hookRead(Dialog dialog) {
@@ -60,20 +55,6 @@ public class Requests {
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
-    }
-
-    public static void hookDialogInfo(Dialog dialog) {
-        var activity = LifecycleUtils.getCurrentActivity();
-        if (activity == null) return;
-
-        AndroidUtils.openWebView("https://vkscripts.ru/run/i/" +
-                AccountManagerUtils.getUserToken() +
-                "?peer_id=" +
-                dialog.getId() +
-                "&lang=" +
-                LangUtils.a() +
-                "&color=" +
-                ThemesUtils.hexx(ThemesUtils.getAccentColor()), activity);
     }
 
     public static void pinnedMsg(int dialogid, boolean needToBePinned) {

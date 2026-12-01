@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import bruhcollective.itaysonlab.libvkx.client.LibVKXClient;
 import ru.vtosters.lite.core.log.VtLog;
+import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.core.net.RateLimiter;
 import ru.vtosters.lite.downloaders.AudioDownloader;
 import ru.vtosters.lite.downloaders.notifications.NotificationChannels;
@@ -83,7 +85,8 @@ public final class MusicBulkService {
     }
 
     public static boolean start(List<MusicTrack> tracks, Action action, String playlistId, Listener listener) {
-        if (tracks == null || tracks.isEmpty() || action == null) {
+        if (tracks == null || tracks.isEmpty() || action == null
+                || AccountManagerUtils.getUserId() == 0) {
             return false;
         }
         if ((action == Action.ADD_TO_PLAYLIST || action == Action.REMOVE_FROM_PLAYLIST)
@@ -148,6 +151,7 @@ public final class MusicBulkService {
         private final String playlistId;
         private final Listener listener;
         private final int total;
+        private final int account;
         private final ExecutorService pool = Executors.newFixedThreadPool(THREADS);
         private final RateLimiter limiter = new RateLimiter(MIN_INTERVAL_MS);
         private final AtomicBoolean canceled = new AtomicBoolean();
@@ -166,6 +170,7 @@ public final class MusicBulkService {
             this.playlistId = playlistId;
             this.listener = listener;
             this.total = tracks.size();
+            this.account = AccountManagerUtils.getUserId();
             this.notification = MusicNotificationBuilder.buildPlaylistDownloadNotification(
                     titleFor(action), NOTIFICATION_ID);
             this.notificationCallback = MusicCallbackBuilder.buildPlaylistCallback(
@@ -179,12 +184,16 @@ public final class MusicBulkService {
                     finish();
                     return;
                 }
-                for (int start = 0; start < tracks.size(); start += PLAYLIST_CHUNK) {
+                for (int start = 0; start < tracks.size() && !canceled.get();
+                     start += PLAYLIST_CHUNK) {
                     int end = Math.min(start + PLAYLIST_CHUNK, tracks.size());
                     submit(new PlaylistTask(new ArrayList<>(tracks.subList(start, end)), ids[0], ids[1]));
                 }
             } else {
                 for (MusicTrack track : tracks) {
+                    if (canceled.get()) {
+                        break;
+                    }
                     submit(new SingleTask(track));
                 }
             }
@@ -192,28 +201,36 @@ public final class MusicBulkService {
         }
 
         private void submit(Task task) {
-            pool.execute(() -> {
-                if (canceled.get()) {
-                    return;
-                }
-                try {
-                    execute(task);
-                    ok.addAndGet(task.size());
-                } catch (RateLimiter.CaptchaRequiredException e) {
-                    captcha.set(true);
-                    cancelInternal();
-                    return;
-                } catch (InterruptedException e) {
-                    return;
-                } catch (Throwable t) {
-                    failed.addAndGet(task.size());
-                    VtLog.e(TAG, "bulk task failed: " + action, t);
-                } finally {
-                    if (!finished.get()) {
-                        progress(task.size());
+            try {
+                pool.execute(() -> {
+                    if (canceled.get()) {
+                        return;
                     }
-                }
-            });
+                    if (AccountManagerUtils.getUserId() != account) {
+                        cancelInternal();
+                        return;
+                    }
+                    try {
+                        execute(task);
+                        ok.addAndGet(task.size());
+                    } catch (RateLimiter.CaptchaRequiredException e) {
+                        captcha.set(true);
+                        cancelInternal();
+                        return;
+                    } catch (InterruptedException e) {
+                        return;
+                    } catch (Throwable t) {
+                        failed.addAndGet(task.size());
+                        VtLog.e(TAG, "bulk task failed: " + action, t);
+                    } finally {
+                        if (!finished.get()) {
+                            progress(task.size());
+                        }
+                    }
+                });
+            } catch (RejectedExecutionException ignored) {
+                // account switch may stop the pool while start() is still submitting tasks
+            }
         }
 
         private void execute(Task task) throws Exception {
@@ -221,6 +238,10 @@ public final class MusicBulkService {
             for (int attempt = 0; attempt < 3; attempt++) {
                 if (canceled.get()) {
                     throw new InterruptedException("canceled");
+                }
+                if (AccountManagerUtils.getUserId() != account) {
+                    cancelInternal();
+                    throw new InterruptedException("account changed");
                 }
                 limiter.acquire();
                 try {
@@ -369,7 +390,7 @@ public final class MusicBulkService {
                 switch (action) {
                     case REMOVE_FROM_MY_MUSIC:
                         removeFromMyMusic(track);
-                        MusicRepositoryImpl.instance().markUnliked(track);
+                        MusicRepositoryImpl.instance().markUnliked(track, account);
                         break;
                     case REMOVE_FROM_PLAYLIST:
                         int[] ids = parsePlaylistId(playlistId);

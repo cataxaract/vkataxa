@@ -7,6 +7,7 @@ import ru.vtosters.lite.music.cache.MusicCacheImpl;
 import ru.vtosters.lite.music.cache.delegate.PlaylistCacheDbDelegate;
 import ru.vtosters.lite.music.interfaces.Callback;
 import ru.vtosters.lite.music.interfaces.ITrackDownloader;
+import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
 
 public final class CachedDownloader implements ITrackDownloader {
@@ -19,6 +20,7 @@ public final class CachedDownloader implements ITrackDownloader {
 
     @Override
     public void download(MusicTrack track, Callback callback, Playlist playlist) {
+        final int account = AccountManagerUtils.getUserId();
         origin.download(track, new Callback() {
             @Override
             public void onProgress(int progress) {
@@ -46,7 +48,10 @@ public final class CachedDownloader implements ITrackDownloader {
                     }
                 }, null);
 
-                PlaylistCacheDbDelegate.addTrackToPlaylist(AndroidUtils.getGlobalContext(), playlist.v1(), track.y1());
+                if (account != 0) {
+                    PlaylistCacheDbDelegate.addTrackToPlaylist(
+                            AndroidUtils.getGlobalContext(), playlist.v1(), track.y1(), account);
+                }
                 MusicCacheImpl.addTrack(track);
                 callback.onSuccess();
             }

@@ -41,7 +41,8 @@ public final class FeatureFlags {
         MUSIC_DEDUPE("music_dedupe", false, "Музыка: поиск повторов в «Моей музыке» и плейлистах", 0),
         MUSIC_QUEUE_TAP("music_queue_tap", false, "Плеер: открытие очереди по нажатию на значок списка", 0),
         MUSIC_BACKGROUND_PLAYBACK("music_background_playback", false, "Музыка: устойчивое воспроизведение в фоне", 0),
-        MUSIC_HIDE_EDITORIAL("music_hide_editorial", false, "Музыка: скрыть «Собрано редакцией»", 0);
+        MUSIC_HIDE_EDITORIAL("music_hide_editorial", false, "Музыка: скрыть «Собрано редакцией»", 0),
+        MUSIC_RECENT("music_recent", false, "Музыка: раздел «Недавнее»", 0);
 
         public final String key;
         public final boolean def;

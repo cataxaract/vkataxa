@@ -130,7 +130,7 @@ public final class SpotifyAuth {
         response.close();
 
         if (code < 200 || code >= 300) {
-            throw new IOException("Spotify token HTTP " + code + ": " + raw);
+            throw new IOException("Spotify token HTTP " + code + SpotifyErrors.describe(raw));
         }
         return new JSONObject(raw);
     }

@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 import com.vtosters.lite.R;
+import ru.vtosters.lite.core.log.VtLog;
 import ru.vtosters.lite.deviceinfo.DeviceInfoCollector;
 import ru.vtosters.lite.services.LogWriterService;
 
@@ -33,7 +34,7 @@ public class CrashReporter {
     @SuppressLint("UnspecifiedImmutableFlag")
     static void start(Thread.UncaughtExceptionHandler uncaughtExceptionHandler, Thread thread, Throwable th, Activity activity) {
         try {
-            logString = getStackTrace(th) + "\n\n" + new DeviceInfoCollector().collect().toDeviceName();
+            logString = VtLog.redact(getStackTrace(th)) + "\n\n" + new DeviceInfoCollector().collect().toDeviceName();
 
             if (Build.VERSION.SDK_INT >= 26) {
                 var notificationChannel = new NotificationChannel("crashes", AndroidUtils.getString("crash_service_name"), NotificationManager.IMPORTANCE_DEFAULT);
@@ -76,9 +77,9 @@ public class CrashReporter {
             }
 
             ((NotificationManager) getGlobalContext().getSystemService(Context.NOTIFICATION_SERVICE)).notify(-2147483548, builder.build());
-            Log.e("VTLite", "crashed: " + th.getLocalizedMessage());
+            Log.e("VTLite", "crashed: " + VtLog.redact(th.getLocalizedMessage()));
         } catch (Throwable reporterError) {
-            Log.e("VTLite", "Failed to report crash", reporterError);
+            Log.e("VTLite", "Failed to report crash: " + VtLog.redact(Log.getStackTraceString(reporterError)));
         } finally {
             if (uncaughtExceptionHandler != null) {
                 uncaughtExceptionHandler.uncaughtException(thread, th);

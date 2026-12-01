@@ -1,10 +1,21 @@
 package ru.vtosters.lite.utils;
 
 import android.util.Log;
+import com.vk.core.network.Network;
 import com.vtosters.lite.R;
 import org.json.JSONException;
 import org.json.JSONObject;
 import ru.vtosters.hooks.other.Preferences;
+import ru.vtosters.lite.di.singleton.VtOkHttpClient;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+import okhttp3.Call;
+import okhttp3.Callback;
+import okhttp3.FormBody;
+import okhttp3.Request;
+import okhttp3.Response;
 
 import static ru.vtosters.lite.net.Request.makeRequest;
 import static ru.vtosters.lite.proxy.ProxyUtils.getApi;
@@ -13,32 +24,51 @@ import static ru.vtosters.lite.utils.AndroidUtils.sendToast;
 
 public class VKMeHandler {
     public static void getVkMeToken(String username, String password) {
-        makeRequest("https://" +
-                        getOauth() +
-                        "/token?" +
-                        "grant_type=password&client_id=6146827&client_secret=qVxWRF1CwHERuIrKBnqe&username=" +
-                        username +
-                        "&password=" +
-                        password +
-                        "&v=5.131&2fa_supported=1",
-                response -> {
-                    try {
-                        JSONObject mainJson = new JSONObject(response);
+        FormBody.a form = new FormBody.a(StandardCharsets.UTF_8);
+        form.a("grant_type", "password");
+        form.a("client_id", "6146827");
+        form.a("client_secret", "qVxWRF1CwHERuIrKBnqe");
+        form.a("username", username);
+        form.a("password", password);
+        form.a("v", "5.131");
+        form.a("2fa_supported", "1");
 
-                        if (mainJson.has("redirect_uri")) {
-                            String redirect_uri = mainJson.getString("redirect_uri");
-                            // TODO open redirect_uri and get token
-                        } else if (mainJson.has("access_token")) {
-                            setToken(mainJson.getString("access_token"));
-                        } else if (mainJson.has("error_description")) {
-                            Log.d("VKMeHandler", mainJson.getString("error_description"));
-                            sendToast(AndroidUtils.getString(R.string.auth_error_vtl) + ": " + mainJson.getString("error_description"));
-                        }
+        Request request = new Request.a()
+                .b("https://" + getOauth() + "/token")
+                .a("Accept", "application/json")
+                .a("User-Agent", Network.l.c().a())
+                .a(form.a())
+                .a();
 
-                    } catch (JSONException e) {
-                        Log.d("VKMeHandler", e.getMessage());
+        VtOkHttpClient.getInstance().a(request).a(new Callback() {
+            @Override
+            public void a(Call call, IOException e) {
+                sendToast(AndroidUtils.getString(R.string.auth_error_vtl));
+            }
+
+            @Override
+            public void a(Call call, Response response) throws IOException {
+                try {
+                    String raw = response.a() == null ? "" : response.a().g();
+                    JSONObject mainJson = new JSONObject(raw);
+
+                    if (mainJson.has("redirect_uri")) {
+                        String redirect_uri = mainJson.getString("redirect_uri");
+                        // TODO open redirect_uri and get token
+                    } else if (mainJson.has("access_token")) {
+                        setToken(mainJson.getString("access_token"));
+                    } else if (mainJson.has("error_description")) {
+                        String error = mainJson.getString("error_description");
+                        Log.d("VKMeHandler", "token error: " + error);
+                        sendToast(AndroidUtils.getString(R.string.auth_error_vtl) + ": " + error);
                     }
-                });
+                } catch (JSONException e) {
+                    Log.d("VKMeHandler", "token parse failed");
+                } finally {
+                    response.close();
+                }
+            }
+        });
     }
 
     public static void removeToken() {

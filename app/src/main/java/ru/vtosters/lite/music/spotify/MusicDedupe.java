@@ -28,7 +28,7 @@ public final class MusicDedupe {
     public static Report scan() throws Exception {
         List<Section> sections = new ArrayList<>();
         int account = VkPlaylistApi.currentUserId();
-        sections.add(analyze("Моя музыка", account, 0, true, VkPlaylistApi.getMyMusic()));
+        sections.add(analyze(account, "Моя музыка", account, 0, true, VkPlaylistApi.getMyMusic()));
 
         List<Playlist> playlists = VkPlaylistApi.getUserPlaylists();
         if (playlists != null) {
@@ -42,15 +42,15 @@ public final class MusicDedupe {
                 }
                 String name = playlist.g == null || playlist.g.isEmpty()
                         ? "Плейлист" : playlist.g;
-                sections.add(analyze(name, ids[0], ids[1], false,
+                sections.add(analyze(account, name, ids[0], ids[1], false,
                         VkPlaylistApi.getPlaylistTracks(ids[0], ids[1])));
             }
         }
         return new Report(sections);
     }
 
-    private static Section analyze(String name, int ownerId, int playlistId, boolean myMusic,
-                                   List<MusicTrack> tracks) {
+    private static Section analyze(int account, String name, int ownerId, int playlistId,
+                                   boolean myMusic, List<MusicTrack> tracks) {
         if (tracks == null) {
             tracks = new ArrayList<>();
         }
@@ -94,7 +94,7 @@ public final class MusicDedupe {
             }
         }
 
-        return new Section(name, ownerId, playlistId, myMusic, tracks.size(), exact, similar);
+        return new Section(name, account, ownerId, playlistId, myMusic, tracks.size(), exact, similar);
     }
 
     public static String display(MusicTrack track) {
@@ -154,6 +154,8 @@ public final class MusicDedupe {
 
     public static final class Section {
         public final String name;
+        /** BUG-53: account that was active when this section was scanned. */
+        public final int account;
         public final int ownerId;
         public final int playlistId;
         public final boolean myMusic;
@@ -161,9 +163,10 @@ public final class MusicDedupe {
         public final List<Group> exact;
         public final List<Group> similar;
 
-        Section(String name, int ownerId, int playlistId, boolean myMusic, int total,
+        Section(String name, int account, int ownerId, int playlistId, boolean myMusic, int total,
                 List<Group> exact, List<Group> similar) {
             this.name = name;
+            this.account = account;
             this.ownerId = ownerId;
             this.playlistId = playlistId;
             this.myMusic = myMusic;

@@ -8,6 +8,7 @@ import com.vk.dto.music.Playlist;
 import org.json.JSONException;
 import org.json.JSONObject;
 import ru.vtosters.lite.music.cache.db.PlaylistCacheDb;
+import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.music.MusicCacheStorageUtils;
 import ru.vtosters.lite.utils.music.PlaylistUtils;
 
@@ -20,9 +21,18 @@ public class PlaylistCacheDbDelegate {
         }
     }
 
+    private static int account() {
+        return AccountManagerUtils.getUserId();
+    }
+
     public static void addPlaylist(Context context, Playlist playlist) {
+        addPlaylist(context, playlist, account());
+    }
+
+    public static void addPlaylist(Context context, Playlist playlist, int account) {
         try (var db = connectToDb(context)) {
-            db.addPlaylist(playlist.a, playlist.b, playlist.C, playlist.g, playlist.B, generatePhotoJSON(playlist));
+            db.addPlaylist(playlist.a, playlist.b, playlist.C, playlist.g, playlist.B,
+                    generatePhotoJSON(playlist), account);
         }
     }
 
@@ -58,32 +68,34 @@ public class PlaylistCacheDbDelegate {
 
     public static void deletePlaylist(Context context, String playlistId) {
         try (var db = connectToDb(context)) {
-            db.deletePlaylistWithTracks(playlistId);
+            db.deletePlaylistWithTracks(playlistId, account());
         }
     }
 
     public static long getTracksCountInPlaylist(Context context, String playlistId) {
         try (var db = connectToDb(context)) {
-            return db.getTracksCountInPlaylist(playlistId);
+            return db.getTracksCountInPlaylist(playlistId, account());
         }
     }
 
     public static boolean isPlaylistsDbEmpty(Context context) {
         try (var db = connectToDb(context)) {
-            return db.isPlaylistsDbEmpty();
+            return db.isPlaylistsDbEmpty(account());
         }
     }
 
     public static void removeAllPlaylists(Context context) {
-        List<String> playlistIds = getAllPlaylistIds(context);
-        for (String playlistId : playlistIds) {
-            deletePlaylist(context, playlistId);
+        int account = account();
+        try (var db = connectToDb(context)) {
+            for (String playlistId : db.getAllPlaylistIds(account)) {
+                db.deletePlaylistWithTracks(playlistId, account);
+            }
         }
     }
 
     public static List<String> getAllPlaylistIds(Context context) {
         try (var db = connectToDb(context)) {
-            return db.getAllPlaylistIds();
+            return db.getAllPlaylistIds(account());
         }
     }
 
@@ -93,19 +105,19 @@ public class PlaylistCacheDbDelegate {
             int playlistId = Integer.parseInt(parts[1]);
             int ownerId = Integer.parseInt(parts[0]);
 
-            return db.isCachedPlaylist(playlistId, ownerId);
+            return db.isCachedPlaylist(playlistId, ownerId, account());
         }
     }
 
     public static long getPlaylistsCount(Context context) {
         try (var db = connectToDb(context)) {
-            return db.getPlaylistsCount();
+            return db.getPlaylistsCount(account());
         }
     }
 
     public static List<Playlist> getAllPlaylists(Context context) {
         try (var db = connectToDb(context)) {
-            return db.getAllPlaylists();
+            return db.getAllPlaylists(account());
         }
     }
 
@@ -115,31 +127,47 @@ public class PlaylistCacheDbDelegate {
             int id = Integer.parseInt(parts[1]);
             int ownerId = Integer.parseInt(parts[0]);
 
-            return db.getPlaylistById(id, ownerId);
+            return db.getPlaylistById(id, ownerId, account());
         }
     }
 
     public static void addTrackToPlaylist(Context context, String playlistId, String trackId) {
+        addTrackToPlaylist(context, playlistId, trackId, account());
+    }
+
+    public static void addTrackToPlaylist(Context context, String playlistId, String trackId, int account) {
         try (var db = connectToDb(context)) {
-            db.addTrackToPlaylist(playlistId, trackId);
+            db.addTrackToPlaylist(playlistId, trackId, account);
         }
     }
 
     public static void removeTrackFromPlaylist(Context context, String playlistId, String trackId) {
         try (var db = connectToDb(context)) {
-            db.removeTrackFromPlaylist(playlistId, trackId);
+            db.removeTrackFromPlaylist(playlistId, trackId, account());
         }
     }
 
     public static List<MusicTrack> getTracksInPlaylist(Context context, String playlistId) {
         try (var db = connectToDb(context)) {
-            return db.getTracksInPlaylist(playlistId);
+            return db.getTracksInPlaylist(playlistId, account());
         }
     }
 
     public static boolean isPlaylistEmpty(Context context, String playlistId) {
         try (var db = connectToDb(context)) {
-            return db.isPlaylistEmpty(playlistId);
+            return db.isPlaylistEmpty(playlistId, account());
+        }
+    }
+
+    public static boolean isTrackInPlaylist(Context context, String playlistId, String trackId) {
+        try (var db = connectToDb(context)) {
+            return db.isTrackInPlaylist(playlistId, trackId, account());
+        }
+    }
+
+    public static boolean isTrackReferenced(Context context, String trackId) {
+        try (var db = connectToDb(context)) {
+            return db.isTrackReferenced(trackId);
         }
     }
 

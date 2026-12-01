@@ -80,10 +80,6 @@ public class DialogMenuInjectors {
 
         switch (action) {
             case MARK_AS_READ -> Requests.hookRead(dialog);
-            case STAT -> {
-                Requests.hookDialogInfo(dialog);
-                return true;
-            }
             case DOWNLOAD -> {
                 File out = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), peerId + "-dialog.html");
                 try {

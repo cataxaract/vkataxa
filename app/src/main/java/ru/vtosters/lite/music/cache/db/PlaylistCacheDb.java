@@ -62,11 +62,30 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        db.execSQL(Constants.DROP_QUERY);
-        onCreate(db);
+        // BUG-54: never drop cached playlists/tracks; legacy rows stay with account NULL.
+        if (oldVersion < 2) {
+            db.execSQL(Constants.CREATE_PLAYLIST_TRACKS_QUERY_IF_NOT_EXISTS);
+        }
+        if (oldVersion < 3) {
+            addColumnIfMissing(db, Constants.TABLE_NAME, Constants.COLUMN_ACCOUNT);
+            addColumnIfMissing(db, Constants.TABLE_PLAYLIST_TRACKS, Constants.COLUMN_ACCOUNT);
+        }
     }
 
-    public void addPlaylist(int id, int ownerId, boolean isExplicit, String title, String description, JSONObject photo) {
+    private static void addColumnIfMissing(SQLiteDatabase db, String table, String column) {
+        try (Cursor cursor = db.rawQuery("PRAGMA table_info(" + table + ")", null)) {
+            int nameIndex = cursor.getColumnIndex("name");
+            while (cursor.moveToNext()) {
+                if (column.equals(cursor.getString(nameIndex))) {
+                    return;
+                }
+            }
+        }
+        db.execSQL("ALTER TABLE " + table + " ADD COLUMN " + column + " INTEGER");
+    }
+
+    public void addPlaylist(int id, int ownerId, boolean isExplicit, String title, String description,
+                            JSONObject photo, int account) {
         ContentValues values = new ContentValues();
         values.put(Constants.COLUMN_ID, id);
         values.put(Constants.COLUMN_OWNER_ID, ownerId);
@@ -74,41 +93,51 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
         values.put(Constants.COLUMN_TITLE, title);
         values.put(Constants.COLUMN_DESCRIPTION, description);
         values.put(Constants.COLUMN_PHOTO, String.valueOf(photo));
+        values.put(Constants.COLUMN_ACCOUNT, account);
 
         getWritableDatabase().insert(Constants.TABLE_NAME, null, values);
     }
 
-    private void deletePlaylist(int id, int ownerId) {
-        getWritableDatabase().delete(Constants.TABLE_NAME, Constants.COLUMN_ID + " = ? AND " + Constants.COLUMN_OWNER_ID + " = ?", new String[]{String.valueOf(id), String.valueOf(ownerId)});
+    private void deletePlaylist(int id, int ownerId, int account) {
+        getWritableDatabase().delete(Constants.TABLE_NAME,
+                Constants.COLUMN_ID + " = ? AND " + Constants.COLUMN_OWNER_ID + " = ? AND "
+                        + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{String.valueOf(id), String.valueOf(ownerId), String.valueOf(account)});
     }
 
-    public boolean isCachedPlaylist(int id, int ownerId) {
-        Cursor cursor = getReadableDatabase().query(Constants.TABLE_NAME, new String[]{Constants.COLUMN_ID}, Constants.COLUMN_ID + " = ? AND " + Constants.COLUMN_OWNER_ID + " = ?", new String[]{String.valueOf(id), String.valueOf(ownerId)}, null, null, null);
+    public boolean isCachedPlaylist(int id, int ownerId, int account) {
+        Cursor cursor = getReadableDatabase().query(Constants.TABLE_NAME,
+                new String[]{Constants.COLUMN_ID},
+                Constants.COLUMN_ID + " = ? AND " + Constants.COLUMN_OWNER_ID + " = ? AND "
+                        + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{String.valueOf(id), String.valueOf(ownerId), String.valueOf(account)},
+                null, null, null);
         boolean exists = cursor.getCount() > 0;
         cursor.close();
         return exists;
     }
 
-    public long getPlaylistsCount() {
-        return DatabaseUtils.queryNumEntries(getReadableDatabase(), Constants.TABLE_NAME);
+    public long getPlaylistsCount(int account) {
+        return DatabaseUtils.queryNumEntries(getReadableDatabase(), Constants.TABLE_NAME,
+                Constants.COLUMN_ACCOUNT + " = ?", new String[]{String.valueOf(account)});
     }
 
-    public void deletePlaylistWithTracks(String playlistId) {
+    public void deletePlaylistWithTracks(String playlistId, int account) {
         SQLiteDatabase db = getWritableDatabase();
         String[] parts = playlistId.split("_");
         int id = Integer.parseInt(parts[1]);
         int ownerId = Integer.parseInt(parts[0]);
 
         // Get all tracks in the playlist
-        List<MusicTrack> tracks = getTracksInPlaylist(playlistId);
+        List<MusicTrack> tracks = getTracksInPlaylist(playlistId, account);
 
         // Delete the playlist
-        deletePlaylist(id, ownerId);
+        deletePlaylist(id, ownerId, account);
 
         // Delete each track from the playlist_tracks table
         for (MusicTrack track : tracks) {
             String trackId = track.y1();
-            removeTrackFromPlaylist(playlistId, trackId);
+            removeTrackFromPlaylist(playlistId, trackId, account);
             removePlaylistThumb(playlistId);
 
             if (!isTrackInAnyOtherPlaylist(trackId, playlistId)) {
@@ -117,8 +146,10 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
             }
         }
 
-        // Delete all entries from the playlist_tracks table for this playlist
-        db.delete(Constants.TABLE_PLAYLIST_TRACKS, Constants.COLUMN_PLAYLIST_ID + " = ?", new String[]{playlistId});
+        // Delete all entries from the playlist_tracks table for this playlist and account
+        db.delete(Constants.TABLE_PLAYLIST_TRACKS,
+                Constants.COLUMN_PLAYLIST_ID + " = ? AND " + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{playlistId, String.valueOf(account)});
     }
 
     private boolean isTrackInAnyOtherPlaylist(String trackId, String playlistId) {
@@ -135,16 +166,22 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
         return exists;
     }
 
-    public List<Playlist> getAllPlaylists() {
-        Cursor cursor = getReadableDatabase().query(Constants.TABLE_NAME, null, null, null, null, null, null);
+    public List<Playlist> getAllPlaylists(int account) {
+        Cursor cursor = getReadableDatabase().query(Constants.TABLE_NAME, null,
+                Constants.COLUMN_ACCOUNT + " = ?", new String[]{String.valueOf(account)},
+                null, null, null);
         List<Playlist> playlists = getPlaylistsWithCursor(cursor);
         cursor.close();
         return playlists;
     }
 
-    public Playlist getPlaylistById(int id, int ownerId) {
+    public Playlist getPlaylistById(int id, int ownerId, int account) {
         SQLiteDatabase db = getReadableDatabase();
-        Cursor cursor = db.query(Constants.TABLE_NAME, null, Constants.COLUMN_ID + " = ? AND " + Constants.COLUMN_OWNER_ID + " = ?", new String[]{String.valueOf(id), String.valueOf(ownerId)}, null, null, null);
+        Cursor cursor = db.query(Constants.TABLE_NAME, null,
+                Constants.COLUMN_ID + " = ? AND " + Constants.COLUMN_OWNER_ID + " = ? AND "
+                        + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{String.valueOf(id), String.valueOf(ownerId), String.valueOf(account)},
+                null, null, null);
         Playlist playlist = null;
         if (cursor.moveToFirst()) {
             try {
@@ -169,13 +206,13 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
         return playlists;
     }
 
-    public long getTracksCountInPlaylist(String playlistId) {
+    public long getTracksCountInPlaylist(String playlistId, int account) {
         SQLiteDatabase db = getReadableDatabase();
         Cursor cursor = db.query(
                 Constants.TABLE_PLAYLIST_TRACKS,
                 new String[]{Constants.COLUMN_TRACK_ID},
-                Constants.COLUMN_PLAYLIST_ID + " = ?",
-                new String[]{playlistId},
+                Constants.COLUMN_PLAYLIST_ID + " = ? AND " + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{playlistId, String.valueOf(account)},
                 null, null, null
         );
 
@@ -184,13 +221,14 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
         return count;
     }
 
-    public List<String> getAllPlaylistIds() {
+    public List<String> getAllPlaylistIds(int account) {
         SQLiteDatabase db = getReadableDatabase();
         List<String> playlistIds = new ArrayList<>();
         Cursor cursor = db.query(
                 Constants.TABLE_NAME,
                 new String[]{Constants.COLUMN_ID, Constants.COLUMN_OWNER_ID},
-                null, null, null, null, null
+                Constants.COLUMN_ACCOUNT + " = ?", new String[]{String.valueOf(account)},
+                null, null, null
         );
 
         if (cursor.moveToFirst()) {
@@ -204,42 +242,74 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
         return playlistIds;
     }
 
-    public boolean isPlaylistsDbEmpty() {
+    public boolean isPlaylistsDbEmpty(int account) {
         SQLiteDatabase db = getReadableDatabase();
-        Cursor cursor = db.rawQuery("SELECT EXISTS(SELECT 1 FROM " + Constants.TABLE_NAME + " LIMIT 1)", null);
+        Cursor cursor = db.rawQuery("SELECT EXISTS(SELECT 1 FROM " + Constants.TABLE_NAME
+                + " WHERE " + Constants.COLUMN_ACCOUNT + " = ? LIMIT 1)",
+                new String[]{String.valueOf(account)});
         cursor.moveToFirst();
         boolean isEmpty = cursor.getInt(0) == 0;
         cursor.close();
         return isEmpty;
     }
 
-    public void addTrackToPlaylist(String playlistId, String trackId) {
+    public void addTrackToPlaylist(String playlistId, String trackId, int account) {
         ContentValues values = new ContentValues();
         values.put(Constants.COLUMN_PLAYLIST_ID, playlistId);
         values.put(Constants.COLUMN_TRACK_ID, trackId);
+        values.put(Constants.COLUMN_ACCOUNT, account);
         getWritableDatabase().insert(Constants.TABLE_PLAYLIST_TRACKS, null, values);
     }
 
-    public void removeTrackFromPlaylist(String playlistId, String trackId) {
-        getWritableDatabase().delete(Constants.TABLE_PLAYLIST_TRACKS, Constants.COLUMN_PLAYLIST_ID + " = ? AND " + Constants.COLUMN_TRACK_ID + " = ?", new String[]{playlistId, trackId});
+    public void removeTrackFromPlaylist(String playlistId, String trackId, int account) {
+        getWritableDatabase().delete(Constants.TABLE_PLAYLIST_TRACKS,
+                Constants.COLUMN_PLAYLIST_ID + " = ? AND " + Constants.COLUMN_TRACK_ID + " = ? AND "
+                        + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{playlistId, trackId, String.valueOf(account)});
     }
 
-    public boolean isPlaylistEmpty(String playlistId) {
+    public boolean isPlaylistEmpty(String playlistId, int account) {
         SQLiteDatabase db = getReadableDatabase();
-        Cursor cursor = db.rawQuery("SELECT EXISTS(SELECT 1 FROM " + Constants.TABLE_PLAYLIST_TRACKS + " WHERE " + Constants.COLUMN_PLAYLIST_ID + " = ? LIMIT 1)", new String[]{playlistId});
+        Cursor cursor = db.rawQuery("SELECT EXISTS(SELECT 1 FROM " + Constants.TABLE_PLAYLIST_TRACKS
+                + " WHERE " + Constants.COLUMN_PLAYLIST_ID + " = ? AND "
+                + Constants.COLUMN_ACCOUNT + " = ? LIMIT 1)",
+                new String[]{playlistId, String.valueOf(account)});
         cursor.moveToFirst();
         boolean isEmpty = cursor.getInt(0) == 0;
         cursor.close();
         return isEmpty;
     }
 
-    public List<MusicTrack> getTracksInPlaylist(String playlistId) {
+    public boolean isTrackInPlaylist(String playlistId, String trackId, int account) {
+        try (Cursor cursor = getReadableDatabase().query(
+                Constants.TABLE_PLAYLIST_TRACKS,
+                new String[]{Constants.COLUMN_TRACK_ID},
+                Constants.COLUMN_PLAYLIST_ID + " = ? AND " + Constants.COLUMN_TRACK_ID + " = ? AND "
+                        + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{playlistId, trackId, String.valueOf(account)},
+                null, null, null)) {
+            return cursor.moveToFirst();
+        }
+    }
+
+    public boolean isTrackReferenced(String trackId) {
+        try (Cursor cursor = getReadableDatabase().query(
+                Constants.TABLE_PLAYLIST_TRACKS,
+                new String[]{Constants.COLUMN_TRACK_ID},
+                Constants.COLUMN_TRACK_ID + " = ?",
+                new String[]{trackId},
+                null, null, null)) {
+            return cursor.moveToFirst();
+        }
+    }
+
+    public List<MusicTrack> getTracksInPlaylist(String playlistId, int account) {
         SQLiteDatabase db = getReadableDatabase();
         Cursor cursor = db.query(
                 Constants.TABLE_PLAYLIST_TRACKS,
                 new String[]{Constants.COLUMN_TRACK_ID},
-                Constants.COLUMN_PLAYLIST_ID + " = ?",
-                new String[]{playlistId},
+                Constants.COLUMN_PLAYLIST_ID + " = ? AND " + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{playlistId, String.valueOf(account)},
                 null, null, null
         );
 
@@ -268,7 +338,7 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
 
     @Retention(RetentionPolicy.SOURCE)
     public @interface Constants {
-        int DV_VERSION = 0x2;
+        int DV_VERSION = 0x3;
         String DB_NAME = "vt_lite_cache_playlists.db";
         String TABLE_NAME = "playlists";
 
@@ -279,6 +349,7 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
         String COLUMN_TITLE = "title";
         String COLUMN_DESCRIPTION = "description";
         String COLUMN_PHOTO = "photo";
+        String COLUMN_ACCOUNT = "account";
 
         // tracks
         String COLUMN_TRACK_ID = "track_id";
@@ -293,12 +364,21 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
                 + COLUMN_IS_EXPLICIT + " TEXT not null,"
                 + COLUMN_TITLE + " TEXT not null,"
                 + COLUMN_DESCRIPTION + " TEXT not null,"
-                + COLUMN_PHOTO + " TEXT not null"
+                + COLUMN_PHOTO + " TEXT not null,"
+                + COLUMN_ACCOUNT + " INTEGER"
                 + ")";
 
         String CREATE_PLAYLIST_TRACKS_QUERY = "create table " + TABLE_PLAYLIST_TRACKS + "("
                 + COLUMN_PLAYLIST_ID + " TEXT not null,"
-                + COLUMN_TRACK_ID + " TEXT not null"
+                + COLUMN_TRACK_ID + " TEXT not null,"
+                + COLUMN_ACCOUNT + " INTEGER"
+                + ")";
+
+        String CREATE_PLAYLIST_TRACKS_QUERY_IF_NOT_EXISTS = "create table if not exists "
+                + TABLE_PLAYLIST_TRACKS + "("
+                + COLUMN_PLAYLIST_ID + " TEXT not null,"
+                + COLUMN_TRACK_ID + " TEXT not null,"
+                + COLUMN_ACCOUNT + " INTEGER"
                 + ")";
 
         String DROP_QUERY = "drop table if exists " + TABLE_NAME;

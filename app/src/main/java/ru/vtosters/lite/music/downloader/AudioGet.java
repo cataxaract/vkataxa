@@ -1,6 +1,5 @@
 package ru.vtosters.lite.music.downloader;
 
-import android.util.Log;
 import com.vk.core.network.Network;
 import com.vk.core.util.DeviceIdProvider;
 import com.vk.dto.music.MusicTrack;
@@ -10,6 +9,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import org.json.JSONException;
 import org.json.JSONObject;
+import ru.vtosters.lite.core.log.VtLog;
 import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.sponsorpost.utils.GzipDecompressor;
 
@@ -39,7 +39,6 @@ public class AudioGet {
                 "&count=" + audioCount +
                 "&device_id=" + DeviceIdProvider.d(AndroidUtils.getGlobalContext()) +
                 "&owner_id=" + getUserId() +
-                "&access_key=" + getUserToken() +
                 "&lang=" + getLocale() +
                 "&offset=" + offset;
 
@@ -62,7 +61,6 @@ public class AudioGet {
             var jsonObj = new JSONObject(response);
             if (!jsonObj.has("response"))
                 return null;
-            Log.d("AudioGet", jsonObj.toString());
             var audios = new JSONObject(response).getJSONObject("response").getJSONArray("items");
             var tracks = new ArrayList<MusicTrack>();
             for (int i = 0; i < audios.length(); i++) {
@@ -76,7 +74,7 @@ public class AudioGet {
 
             return tracks;
         } catch (JSONException | ExecutionException | InterruptedException e) {
-            e.printStackTrace();
+            VtLog.e("AudioGet", "request failed", e);
         }
         return null;
     }

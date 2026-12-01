@@ -24,8 +24,6 @@ import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.List;
 
-import ru.vtosters.lite.music.cache.delegate.PlaylistCacheDbDelegate;
-import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.lite.utils.music.MusicCacheStorageUtils;
 import ru.vtosters.lite.utils.music.MusicTrackUtils;
@@ -131,8 +129,6 @@ public class MusicCacheDb extends SQLiteOpenHelper implements AutoCloseable { //
                     vals.put(Constants.COLUMN_DURATION, track.h);
                     vals.put(Constants.COLUMN_HAS_ARTWORK, track.I != null && track.I.u1() != null);
                     db.insert(Constants.TABLE_NAME, null, vals);
-
-                    PlaylistCacheDbDelegate.addTrackToPlaylist(AndroidUtils.getGlobalContext(), AccountManagerUtils.getUserId() + "_-1", track.y1());
                 }
 
                 db.setTransactionSuccessful();
