@@ -6,11 +6,13 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 
 import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.widget.Toolbar;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.vk.api.audio.AudioGetPlaylists;
@@ -33,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import ru.vtosters.lite.concurrent.VTExecutors;
 import ru.vtosters.lite.core.flags.FeatureFlags;
+import ru.vtosters.lite.core.guard.HookGuard;
 import ru.vtosters.lite.core.log.VtLog;
 import ru.vtosters.lite.music.repository.MusicBulkService;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
@@ -48,6 +51,7 @@ public final class MusicBulkController {
 
     private static final String TAG = "MusicBulk";
     private static final int MAX_TRACKS_IN_DIALOG = 300;
+    private static final int PLAYLIST_SELECT_ACTION_ID = View.generateViewId();
 
     private static final Set<RecyclerView> INSTALLED =
             Collections.newSetFromMap(new WeakHashMap<>());
@@ -112,6 +116,9 @@ public final class MusicBulkController {
     }
 
     private static void install(RecyclerView recyclerView) {
+        if (recyclerView.getId() == R.id.music_playlist_content_list && recyclerView.isShown()) {
+            HookGuard.safe(TAG, () -> installPlaylistSelectionAction(recyclerView));
+        }
         if (INSTALLED.add(recyclerView)) {
             recyclerView.addOnChildAttachStateChangeListener(
                     new RecyclerView.OnChildAttachStateChangeListener() {
@@ -127,6 +134,46 @@ public final class MusicBulkController {
         }
         for (int i = 0; i < recyclerView.getChildCount(); i++) {
             installRow(recyclerView, recyclerView.getChildAt(i));
+        }
+    }
+
+    private static void installPlaylistSelectionAction(RecyclerView recyclerView) {
+        for (android.view.ViewParent parent = recyclerView.getParent();
+             parent instanceof View; parent = parent.getParent()) {
+            View toolbarView = ((View) parent).findViewById(R.id.toolbar);
+            if (!(toolbarView instanceof Toolbar)) {
+                continue;
+            }
+            Toolbar toolbar = (Toolbar) toolbarView;
+            if (toolbar.getMenu().findItem(R.id.playlist_menu) == null) {
+                continue;
+            }
+
+            MenuItem action = toolbar.getMenu().findItem(PLAYLIST_SELECT_ACTION_ID);
+            boolean enabled = FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK);
+            if (action != null) {
+                if (action.isVisible() != enabled) {
+                    action.setVisible(enabled);
+                }
+                return;
+            }
+            if (!enabled) {
+                return;
+            }
+
+            // TEMP-UI(MU-02): явный вход в выбор треков плейлиста. Удалить после редизайна.
+            action = toolbar.getMenu().add(0, PLAYLIST_SELECT_ACTION_ID, 0, "Выбрать треки");
+            action.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+            action.setOnMenuItemClickListener(item -> HookGuard.safe(TAG, true, () -> {
+                Activity activity = findActivity(recyclerView.getContext());
+                if (activity != null && recyclerView.isShown()
+                        && FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)
+                        && !openSelection(activity, recyclerView, RecyclerView.NO_POSITION)) {
+                    AndroidUtils.sendToast("Нет доступных треков для выбора");
+                }
+                return true;
+            }));
+            return;
         }
     }
 
@@ -164,8 +211,7 @@ public final class MusicBulkController {
                 return false;
             }
             int position = owner.getChildAdapterPosition(targetRow);
-            openSelection(activity, owner, position);
-            return true;
+            return HookGuard.safe(TAG, false, () -> openSelection(activity, owner, position));
         };
 
         View current = title;
@@ -201,10 +247,10 @@ public final class MusicBulkController {
         return current instanceof Activity ? (Activity) current : null;
     }
 
-    private static void openSelection(Activity activity, RecyclerView recyclerView, int position) {
+    private static boolean openSelection(Activity activity, RecyclerView recyclerView, int position) {
         List<MusicTrack> tracks = MusicTrackResolver.tracks(recyclerView);
         if (tracks.isEmpty()) {
-            return;
+            return false;
         }
 
         String truncated = null;
@@ -260,6 +306,7 @@ public final class MusicBulkController {
         if (finalTruncated != null) {
             AndroidUtils.sendToast(finalTruncated);
         }
+        return true;
     }
 
     private static String titleOf(MusicTrack track) {

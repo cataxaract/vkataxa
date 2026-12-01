@@ -8,6 +8,7 @@ import com.vk.dto.music.MusicTrack;
 import com.vk.lists.PaginatedRecyclerAdapter;
 import com.vk.lists.SimpleAdapter;
 import com.vk.music.common.MusicTrackModel;
+import com.vk.music.playlist.modern.adapters.MusicPlaylistScreenAdapter;
 import com.vk.music.playlist.modern.adapters.MultiPartTracksMergedAdapter;
 
 import java.lang.reflect.Method;
@@ -49,6 +50,13 @@ final class MusicTrackResolver {
     }
 
     private static void collect(RecyclerView.Adapter<?> adapter, List<MusicTrack> out) {
+        if (adapter instanceof MusicPlaylistScreenAdapter) {
+            MusicPlaylistScreenAdapter playlist = (MusicPlaylistScreenAdapter) adapter;
+            for (int i = 0; i < playlist.j(); i++) {
+                collect(playlist.H(i), out);
+            }
+            return;
+        }
         if (adapter instanceof MultiPartTracksMergedAdapter) {
             List<MusicTrack> tracks = ((MultiPartTracksMergedAdapter) adapter).l();
             if (tracks != null) {
@@ -75,6 +83,11 @@ final class MusicTrackResolver {
     }
 
     private static MusicTrack trackAt(RecyclerView.Adapter<?> adapter, int position) {
+        if (adapter instanceof MusicPlaylistScreenAdapter) {
+            MusicPlaylistScreenAdapter playlist = (MusicPlaylistScreenAdapter) adapter;
+            return position < playlist.getItemCount()
+                    ? trackAt(playlist.I(position), playlist.J(position)) : null;
+        }
         if (adapter instanceof MultiPartTracksMergedAdapter) {
             return ((MultiPartTracksMergedAdapter) adapter).K(position);
         }
