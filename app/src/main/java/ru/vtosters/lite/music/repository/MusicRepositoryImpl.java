@@ -51,8 +51,6 @@ public final class MusicRepositoryImpl implements MusicRepository {
     private static final long API_TIMEOUT_SECONDS = 30L;
     private static final long LIKED_TTL_MS = 15 * 60 * 1000L;
     private static final long LIKED_FAILURE_BACKOFF_MS = 60 * 1000L;
-    private static final long RECENT_TTL_MS = 15 * 60 * 1000L;
-    private static final long RECENT_FAILURE_BACKOFF_MS = 60 * 1000L;
 
     private static final MusicRepositoryImpl INSTANCE = new MusicRepositoryImpl();
 
@@ -70,7 +68,6 @@ public final class MusicRepositoryImpl implements MusicRepository {
     private volatile List<MusicTrack> rawCachedTracks = Collections.emptyList();
     private volatile List<MusicTrack> rawLikedTracks = Collections.emptyList();
     private volatile List<Playlist> rawCachedPlaylists = Collections.emptyList();
-    private volatile List<Playlist> rawRecentPlaylists = Collections.emptyList();
     private volatile MusicRepository.SortMode sortMode = loadSortMode();
 
     private final Map<String, MutableStore<Boolean>> likedFlags = new ConcurrentHashMap<>();
@@ -86,7 +83,6 @@ public final class MusicRepositoryImpl implements MusicRepository {
     private volatile boolean likedSynced;
     private volatile long lastLikedAttemptAt;
     private volatile boolean recentSynced;
-    private volatile long lastRecentAttemptAt;
     private volatile int activeAccount = Integer.MIN_VALUE;
     private final AtomicInteger accountGeneration = new AtomicInteger();
 
@@ -175,10 +171,8 @@ public final class MusicRepositoryImpl implements MusicRepository {
                 flag.set(false);
             }
             synchronized (recentLock) {
-                rawRecentPlaylists = Collections.emptyList();
                 recentPlaylistsStore.set(Collections.emptyList());
                 recentSynced = false;
-                lastRecentAttemptAt = 0L;
             }
         }
         return account;
@@ -335,71 +329,62 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public Store<List<Playlist>> recentPlaylists() {
-        ensureAccount();
-        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)) {
-            return recentPlaylistsStore;
+        int account = ensureAccount();
+        if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT) && account > 0) {
+            MusicRecentApi.watchPlayback();
+            refreshRecent(account, false);
         }
-        refreshRecent(false);
         return recentPlaylistsStore;
     }
 
     @Override
     public void refreshRecentPlaylists() {
-        ensureAccount();
-        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)) {
-            return;
+        int account = ensureAccount();
+        if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT) && account > 0) {
+            refreshRecent(account, true);
         }
-        refreshRecent(true);
     }
 
-    /**
-     * Recent playlists are account-scoped like liked tracks. A late response from account A is
-     * discarded by account/generation checks after an A→B switch.
-     */
-    private void refreshRecent(boolean force) {
-        final int account = ensureAccount();
-        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)
-                || !NetworkUtils.isNetworkConnected()) {
+    private void refreshRecent(int account, boolean force) {
+        int generation = accountGeneration.get();
+        if ((!force && recentSynced) || !recentLoadingGenerations.add(generation)) {
             return;
         }
-        long now = System.currentTimeMillis();
-        if (!force) {
-            long wait = recentSynced ? RECENT_TTL_MS : RECENT_FAILURE_BACKOFF_MS;
-            if (lastRecentAttemptAt != 0L && now - lastRecentAttemptAt < wait) {
-                return;
-            }
-        }
-        final int generation = accountGeneration.get();
-        if (!recentLoadingGenerations.add(generation)) {
-            return;
-        }
-        lastRecentAttemptAt = now;
         VTExecutors.getIoExecutor().execute(() -> {
             try {
-                List<Playlist> playlists = MusicRecentApi.fetch();
-                if (AccountManagerUtils.getUserId() != account
-                        || accountGeneration.get() != generation) {
-                    return;
-                }
                 synchronized (recentLock) {
-                    if (activeAccount != account || accountGeneration.get() != generation) {
-                        return;
+                    if (account == activeAccount && generation == accountGeneration.get()) {
+                        publishRecent(account);
                     }
-                    rawRecentPlaylists = Collections.unmodifiableList(new ArrayList<>(playlists));
-                    recentPlaylistsStore.set(rawRecentPlaylists);
-                    recentSynced = true;
                 }
-                VtLog.i(TAG, "recent playlists: " + playlists.size());
-            } catch (Throwable t) {
-                if (AccountManagerUtils.getUserId() == account
-                        && accountGeneration.get() == generation) {
-                    recentSynced = false;
-                }
-                VtLog.e(TAG, "recent playlists failed", t);
+            } catch (RuntimeException error) {
+                VtLog.w(TAG, "recent playlists failed", error);
             } finally {
                 recentLoadingGenerations.remove(generation);
             }
         });
+    }
+
+    void recordRecentPlaylist(int account, Playlist playlist, long startedAt) {
+        VTExecutors.getIoExecutor().execute(() -> {
+            try {
+                synchronized (recentLock) {
+                    if (account == AccountManagerUtils.getUserId()) {
+                        MusicRecentApi.save(account, playlist, startedAt);
+                        if (account == activeAccount) {
+                            publishRecent(account);
+                        }
+                    }
+                }
+            } catch (Exception error) {
+                VtLog.w(TAG, "recent playlist could not be saved", error);
+            }
+        });
+    }
+
+    private void publishRecent(int account) {
+        recentPlaylistsStore.set(Collections.unmodifiableList(MusicRecentApi.load(account)));
+        recentSynced = true;
     }
 
     @Override

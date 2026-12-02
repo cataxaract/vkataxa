@@ -1,50 +1,42 @@
 package ru.vtosters.lite.ui.fragments;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
-import androidx.appcompat.app.AlertDialog;
+import androidx.preference.Preference;
+import androidx.preference.PreferenceViewHolder;
 
 import bruhcollective.itaysonlab.libvkx.client.LibVKXClient;
 import com.vk.core.dialogs.alert.VkAlertDialog;
-import com.vk.dto.music.MusicTrack;
 import com.vk.dto.music.Playlist;
 import com.vtosters.lite.ui.SummaryListPreference;
 import ru.vtosters.hooks.other.Preferences;
 import ru.vtosters.hooks.other.ThemesUtils;
 import ru.vtosters.lite.core.flags.FeatureFlags;
+import ru.vtosters.lite.core.guard.HookGuard;
 import ru.vtosters.lite.downloaders.AudioDownloader;
 import ru.vtosters.lite.music.LastFMScrobbler;
-import ru.vtosters.lite.music.repository.MusicBulkService;
-import ru.vtosters.lite.music.spotify.MusicDedupe;
+import ru.vtosters.lite.music.spotify.MusicDedupeFragment;
 import ru.vtosters.lite.music.spotify.SpotifyImportActivity;
+import ru.vtosters.lite.music.smart.SmartShuffleController;
+import ru.vtosters.lite.music.smart.SmartShuffleSettings;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
 import ru.vtosters.lite.ui.PreferenceFragmentUtils;
-import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.lite.utils.LifecycleUtils;
+import ru.vtosters.lite.utils.NavigatorUtils;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -70,12 +62,10 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
         PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Офлайн прослушивание");
 
         if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SORT)) {
-            PreferenceFragmentUtils.addPreference(
-                    getPreferenceScreen(),
+            addThemedMusicPreference(
                     "music_sort",
                     "Сортировка музыки",
                     sortLabel(repo().sortMode()),
-                    null,
                     preference -> {
                         showSortDialog();
                         return true;
@@ -83,16 +73,35 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
             );
         }
 
-        // TEMP-UI(MU-14): отчёт о повторах и ручной выбор похожих; удалить после редизайна.
         if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_DEDUPE)) {
-            PreferenceFragmentUtils.addPreference(
-                    getPreferenceScreen(),
-                    "music_dedupe",
+            addThemedMusicPreference(
+                    "music_dedupe_search",
                     "Поиск повторов",
-                    "Точные повторы и похожие треки в «Моей музыке» и плейлистах",
-                    null,
+                    "Проверка и удаление повторов в выбранных разделах",
                     preference -> {
-                        runDedupe();
+                        NavigatorUtils.switchFragment(requireContext(), MusicDedupeFragment.class);
+                        return true;
+                    }
+            );
+        }
+
+        // TEMP-UI(MU-17): выбор режима и интервала из настроек. Удалить временный вход после переноса в плеер.
+        if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE)) {
+            addThemedMusicPreference(
+                    "music_smart_shuffle",
+                    "Режим воспроизведения",
+                    smartShuffleSummary(),
+                    preference -> {
+                        showSmartShuffleModeDialog(preference);
+                        return true;
+                    }
+            );
+            addThemedMusicPreference(
+                    "music_smart_shuffle_interval",
+                    "Рекомендация каждые N треков",
+                    "Сейчас: " + SmartShuffleSettings.interval(),
+                    preference -> {
+                        showSmartShuffleIntervalDialog();
                         return true;
                     }
             );
@@ -479,334 +488,95 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
                 .show();
     }
 
-    // TEMP-UI(MU-14): read-only отчёт; удалить после редизайна.
-    private void runDedupe() {
-        Context ctx = requireContext();
-        Activity activity = requireActivity();
-        AndroidUtils.sendToast("Ищем повторы...");
-        executor.submit(() -> {
-            try {
-                MusicDedupe.Report report = MusicDedupe.scan();
-                activity.runOnUiThread(() -> {
-                    if (!activity.isFinishing()) {
-                        showDedupeSelection(ctx, report);
-                    }
-                });
-            } catch (Throwable error) {
-                activity.runOnUiThread(() -> {
-                    if (!activity.isFinishing()) {
-                        AndroidUtils.sendToast("Ошибка поиска повторов: " + error.getMessage());
-                    }
-                });
-            }
-        });
-    }
-
-    // TEMP-UI(MU-14/MU-13): выбор и удаление похожих; удалить после редизайна.
-    private void showDedupeSelection(Context ctx, MusicDedupe.Report report) {
-        int exactTotal = 0;
-        int similarTotal = 0;
-        for (MusicDedupe.Section section : report.sections) {
-            exactTotal += section.exactGroups();
-            similarTotal += section.similarGroups();
-        }
-
-        if (similarTotal == 0) {
-            new VkAlertDialog.Builder(ctx)
-                    .setTitle("Поиск повторов")
-                    .setMessage(report.toText())
-                    .setPositiveButton("Закрыть", null)
-                    .show();
-            return;
-        }
-
-        List<DedupeSelection> selections = new ArrayList<>();
-        LinearLayout content = new LinearLayout(ctx);
-        content.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(AndroidUtils.dp2px(16));
-        content.setPadding(padding, padding, padding, padding);
-
-        TextView summary = new TextView(ctx);
-        summary.setText("Точные повторы: " + exactTotal + " групп (только отчёт).\n"
-                + "Похожие треки: " + similarTotal + " групп.\n"
-                + "Отметь треки, которые нужно удалить; по умолчанию ничего не выбрано.\n"
-                + "В «Моей музыке» снимается лайк, в плейлистах трек убирается из плейлиста.");
-        summary.setTextSize(13);
-        summary.setTextColor(getTextAttr());
-        content.addView(summary);
-
-        Button delete = new Button(ctx);
-        delete.setAllCaps(false);
-        delete.setText("Удалить выбранные (0)");
-        delete.setTextColor(getTextAttr());
-
-        final AlertDialog[] dialogRef = new AlertDialog[1];
-        Runnable updateCount = () -> {
-            List<DedupeSelection> selected = new ArrayList<>();
-            for (DedupeSelection selection : selections) {
-                if (selection.selected) {
-                    selected.add(selection);
+    private void addThemedMusicPreference(String key, String title, String summary,
+                                          Preference.OnPreferenceClickListener onClick) {
+        Preference preference = new Preference(getPreferenceScreen().getContext()) {
+            @Override
+            public void onBindViewHolder(PreferenceViewHolder holder) {
+                super.onBindViewHolder(holder);
+                View titleView = holder.findViewById(android.R.id.title);
+                if (titleView instanceof TextView) {
+                    ((TextView) titleView).setTextColor(ThemesUtils.getTextAttr());
+                }
+                View summaryView = holder.findViewById(android.R.id.summary);
+                if (summaryView instanceof TextView) {
+                    ((TextView) summaryView).setTextColor(ThemesUtils.getSTextAttr());
                 }
             }
-            delete.setText("Удалить выбранные (" + uniqueSelections(selected).size() + ")");
         };
-
-        for (MusicDedupe.Section section : report.sections) {
-            if (section.similar.isEmpty()) {
-                continue;
-            }
-            TextView header = new TextView(ctx);
-            header.setText(section.name + " · " + section.similarGroups() + " похожих групп");
-            header.setTextSize(15);
-            header.setTextColor(getTextAttr());
-            header.setTypeface(null, android.graphics.Typeface.BOLD);
-            header.setPadding(0, Math.round(AndroidUtils.dp2px(12)), 0,
-                    Math.round(AndroidUtils.dp2px(4)));
-            content.addView(header);
-
-            for (MusicDedupe.Group group : section.similar) {
-                TextView groupTitle = new TextView(ctx);
-                groupTitle.setText(MusicDedupe.display(group.tracks.get(0))
-                        + " · " + group.tracks.size() + " шт.");
-                groupTitle.setTextSize(13);
-                groupTitle.setTextColor(getTextAttr());
-                groupTitle.setPadding(0, Math.round(AndroidUtils.dp2px(6)), 0, 0);
-                content.addView(groupTitle);
-
-                for (MusicTrack track : group.tracks) {
-                    CheckBox check = new CheckBox(ctx);
-                    check.setText(MusicDedupe.display(track) + " · " + duration(track)
-                            + " · id " + track.y1());
-                    check.setTextSize(13);
-                    check.setTextColor(getTextAttr());
-                    DedupeSelection selection = new DedupeSelection(section, track);
-                    selections.add(selection);
-                    check.setOnCheckedChangeListener((button, checked) -> {
-                        selection.selected = checked;
-                        updateCount.run();
-                    });
-                    content.addView(check);
-                }
-            }
-        }
-
-        ScrollView scroll = new ScrollView(ctx);
-        scroll.addView(content);
-
-        LinearLayout root = new LinearLayout(ctx);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(delete, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-        root.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Math.round(ctx.getResources().getDisplayMetrics().heightPixels * 0.6f)));
-
-        final AlertDialog dialog = new VkAlertDialog.Builder(ctx)
-                .setTitle("Поиск повторов")
-                .setView(root)
-                .setNegativeButton("Закрыть", null)
-                .show();
-        dialogRef[0] = dialog;
-        delete.setOnClickListener(v -> {
-            List<DedupeSelection> chosen = new ArrayList<>();
-            for (DedupeSelection selection : selections) {
-                if (selection.selected) {
-                    chosen.add(selection);
-                }
-            }
-            if (chosen.isEmpty()) {
-                AndroidUtils.sendToast("Ничего не выбрано");
-                return;
-            }
-            if (!isCurrentAccount(chosen)) {
-                AndroidUtils.sendToast("Аккаунт изменился — повторите поиск повторов");
-                return;
-            }
-            if (removesAllDistinct(chosen)) {
-                AndroidUtils.sendToast("Нельзя удалить все версии трека — оставьте хотя бы одну");
-                return;
-            }
-            confirmDedupeDelete(ctx, chosen, dialogRef[0]);
-        });
+        preference.setKey(key);
+        preference.setTitle(title);
+        preference.setSummary(summary);
+        preference.setOnPreferenceClickListener(onClick);
+        getPreferenceScreen().addPreference(preference);
     }
 
-    private void confirmDedupeDelete(Context ctx, List<DedupeSelection> chosen,
-                                     AlertDialog selectionDialog) {
-        List<DedupeSelection> unique = uniqueSelections(chosen);
-        Map<String, Integer> counts = new LinkedHashMap<>();
-        for (DedupeSelection selection : unique) {
-            String name = selection.section.myMusic
-                    ? "Моя музыка" : "Плейлист " + selection.section.name;
-            counts.merge(name, 1, Integer::sum);
-        }
-        StringBuilder message = new StringBuilder("Будет удалено ")
-                .append(unique.size()).append(" трек(ов):\n");
-        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
-            message.append("• ").append(entry.getKey()).append(": ")
-                    .append(entry.getValue()).append('\n');
-        }
-        message.append("\nВ «Моей музыке» снимается лайк, в плейлистах трек убирается из плейлиста.")
-                .append("\nДействие необратимо; разные версии/ремастеры не определяются автоматически.");
+    private ArrayAdapter<String> musicChoiceAdapter(String[] labels) {
+        return new ArrayAdapter<String>(requireContext(),
+                android.R.layout.simple_list_item_single_choice, labels) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView text = (TextView) super.getView(position, convertView, parent);
+                text.setTextColor(ThemesUtils.getTextAttr());
+                return text;
+            }
+        };
+    }
 
-        new VkAlertDialog.Builder(ctx)
-                .setTitle("Удалить выбранные?")
-                .setMessage(message.toString())
-                .setPositiveButton("Удалить", (dialog, which) -> {
-                    if (selectionDialog != null) {
-                        selectionDialog.dismiss();
+    private static String smartShuffleSummary() {
+        return HookGuard.safe("SmartShuffle", "Режим недоступен",
+                () -> SmartShuffleController.get().mode().label);
+    }
+
+    private void showSmartShuffleModeDialog(androidx.preference.Preference preference) {
+        SmartShuffleController controller = SmartShuffleController.get();
+        SmartShuffleController.Mode[] modes = SmartShuffleController.Mode.values();
+        String[] labels = Arrays.stream(modes).map(mode -> mode.label).toArray(String[]::new);
+        int selected = HookGuard.safe("SmartShuffle", -1, () -> controller.mode().ordinal());
+        ArrayAdapter<String> adapter = musicChoiceAdapter(labels);
+        new VkAlertDialog.Builder(requireContext())
+                .setTitle("Режим воспроизведения")
+                .setSingleChoiceItems(adapter, selected, (dialog, which) -> {
+                    if (!HookGuard.safe("SmartShuffle", false, () -> controller.selectMode(modes[which]))) {
+                        AndroidUtils.sendToast("Не удалось переключить режим. Проверьте текущую очередь");
                     }
-                    startDedupeDeletion(ctx, chosen);
+                    preference.setSummary(smartShuffleSummary());
+                    dialog.dismiss();
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
     }
 
-    private void startDedupeDeletion(Context ctx, List<DedupeSelection> chosen) {
-        if (!isCurrentAccount(chosen)) {
-            AndroidUtils.sendToast("Аккаунт изменился — повторите поиск повторов");
-            return;
-        }
-        if (removesAllDistinct(chosen)) {
-            AndroidUtils.sendToast("Нельзя удалить все версии трека — оставьте хотя бы одну");
-            return;
-        }
-        Map<MusicDedupe.Section, DeleteGroup> grouped = new LinkedHashMap<>();
-        for (DedupeSelection selection : chosen) {
-            DeleteGroup group = grouped.get(selection.section);
-            if (group == null) {
-                group = new DeleteGroup(selection.section);
-                grouped.put(selection.section, group);
-            }
-            if (group.seen.add(uid(selection.track))) {
-                group.tracks.add(selection.track);
+    private void showSmartShuffleIntervalDialog() {
+        int[] values = {2, 3, 4, 5, 7, 10, 15};
+        String[] items = new String[values.length];
+        int current = SmartShuffleSettings.interval();
+        int selected = 1;
+        for (int i = 0; i < values.length; i++) {
+            items[i] = "Каждые " + values[i] + " трека";
+            if (values[i] == current) {
+                selected = i;
             }
         }
-        List<DeleteGroup> groups = new ArrayList<>(grouped.values());
-        AndroidUtils.sendToast("Удаляем выбранные треки...");
-        runDedupeDeleteGroup(ctx, groups, 0, 0, 0);
-    }
-
-    private void runDedupeDeleteGroup(Context ctx, List<DeleteGroup> groups,
-                                      int index, int okTotal, int failedTotal) {
-        if (index >= groups.size()) {
-            AndroidUtils.sendToast("Удалено: " + okTotal + ", ошибок: " + failedTotal);
-            return;
-        }
-        DeleteGroup group = groups.get(index);
-        if (group.section.account != AccountManagerUtils.getUserId()) {
-            AndroidUtils.sendToast("Аккаунт изменился — удаление остановлено");
-            return;
-        }
-        MusicBulkService.Action action = group.section.myMusic
-                ? MusicBulkService.Action.REMOVE_FROM_MY_MUSIC
-                : MusicBulkService.Action.REMOVE_FROM_PLAYLIST;
-        String playlistId = group.section.myMusic
-                ? null : group.section.ownerId + "_" + group.section.playlistId;
-        boolean started = MusicBulkService.start(group.tracks, action, playlistId,
-                new MusicBulkService.Listener() {
-                    @Override
-                    public void onProgress(int done, int total) {
+        ArrayAdapter<String> adapter = musicChoiceAdapter(items);
+        new VkAlertDialog.Builder(requireContext())
+                .setTitle("Умное перемешивание")
+                .setSingleChoiceItems(adapter, selected, (dialog, which) -> {
+                    SmartShuffleSettings.setInterval(values[which]);
+                    androidx.preference.Preference preference =
+                            findPreference("music_smart_shuffle_interval");
+                    if (preference != null) {
+                        preference.setSummary("Сейчас: " + SmartShuffleSettings.interval());
                     }
-
-                    @Override
-                    public void onFinished(int ok, int failed, boolean canceled, boolean captcha) {
-                        if (captcha) {
-                            AndroidUtils.sendToast(
-                                    "Captcha: удаление остановлено, повторите позже");
-                            return;
-                        }
-                        if (canceled) {
-                            AndroidUtils.sendToast("Удаление отменено");
-                            return;
-                        }
-                        runDedupeDeleteGroup(ctx, groups, index + 1,
-                                okTotal + ok, failedTotal + failed);
+                    androidx.preference.Preference smart =
+                            findPreference("music_smart_shuffle");
+                    if (smart != null) {
+                        smart.setSummary(smartShuffleSummary());
                     }
-                });
-        if (!started) {
-            AndroidUtils.sendToast("Дождитесь завершения другой операции");
-        }
-    }
-
-    private static String duration(MusicTrack track) {
-        int seconds = Math.max(0, track.h);
-        return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
-    }
-
-    private static List<DedupeSelection> uniqueSelections(List<DedupeSelection> selections) {
-        List<DedupeSelection> result = new ArrayList<>();
-        Map<MusicDedupe.Section, Set<String>> seen = new LinkedHashMap<>();
-        for (DedupeSelection selection : selections) {
-            Set<String> uids = seen.computeIfAbsent(selection.section, ignored -> new HashSet<>());
-            if (uids.add(uid(selection.track))) {
-                result.add(selection);
-            }
-        }
-        return result;
-    }
-
-    private static boolean removesAllDistinct(List<DedupeSelection> selections) {
-        Map<MusicDedupe.Section, Set<String>> selected = new LinkedHashMap<>();
-        for (DedupeSelection selection : selections) {
-            selected.computeIfAbsent(selection.section, ignored -> new HashSet<>())
-                    .add(uid(selection.track));
-        }
-        for (Map.Entry<MusicDedupe.Section, Set<String>> entry : selected.entrySet()) {
-            List<MusicDedupe.Group> groups = new ArrayList<>(entry.getKey().exact);
-            groups.addAll(entry.getKey().similar);
-            for (MusicDedupe.Group group : groups) {
-                Set<String> groupUids = new HashSet<>();
-                for (MusicTrack track : group.tracks) {
-                    groupUids.add(uid(track));
-                }
-                if (!groupUids.isEmpty() && entry.getValue().containsAll(groupUids)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean isCurrentAccount(List<DedupeSelection> selections) {
-        int account = AccountManagerUtils.getUserId();
-        if (account == 0) {
-            return false;
-        }
-        for (DedupeSelection selection : selections) {
-            if (selection.section.account != account) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static String uid(MusicTrack track) {
-        String uid = track == null ? null : track.y1();
-        return uid == null ? "" : uid;
-    }
-
-    private static final class DedupeSelection {
-        final MusicDedupe.Section section;
-        final MusicTrack track;
-        boolean selected;
-
-        DedupeSelection(MusicDedupe.Section section, MusicTrack track) {
-            this.section = section;
-            this.track = track;
-        }
-    }
-
-    private static final class DeleteGroup {
-        final MusicDedupe.Section section;
-        final List<MusicTrack> tracks = new ArrayList<>();
-        final Set<String> seen = new HashSet<>();
-
-        DeleteGroup(MusicDedupe.Section section) {
-            this.section = section;
-        }
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void showSortDialog() {

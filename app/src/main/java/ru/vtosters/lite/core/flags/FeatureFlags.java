@@ -12,8 +12,8 @@ import ru.vtosters.lite.utils.AndroidUtils;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Single registry of feature flags (F-02). Every new feature must be gated by a flag here,
- * disabled by default; the value is stored in the regular mod preferences file.
+ * Single registry of feature flags (F-02). Each flag defines a default, and explicit
+ * overrides are stored in the regular mod preferences file.
  */
 public final class FeatureFlags {
 
@@ -38,8 +38,10 @@ public final class FeatureFlags {
         SPOTIFY_VPN("spotify_vpn", false, "Exportify: обработка 403/без VPN", 0),
         IMPORT_UI("import_ui", false, "Импорт: выбор и фильтр треков перед импортом", 0),
         MUSIC_SORT("music_sort", true, "Сортировка и управление музыкой", 0),
-        MUSIC_DEDUPE("music_dedupe", false, "Музыка: поиск повторов в «Моей музыке» и плейлистах", 0),
+        MUSIC_DEDUPE("music_dedupe", true, "Музыка: поиск повторов в «Моей музыке» и плейлистах", 0),
+        MUSIC_SMART_SHUFFLE("music_smart_shuffle", false, "Музыка: умное перемешивание с рекомендациями", 0),
         MUSIC_QUEUE_TAP("music_queue_tap", false, "Плеер: открытие очереди по нажатию на значок списка", 0),
+        MUSIC_COMPACT_MINI_PLAYER("music_compact_mini_player", false, "Музыка: компактная карточка мини-плеера", 0),
         MUSIC_BACKGROUND_PLAYBACK("music_background_playback", false, "Музыка: устойчивое воспроизведение в фоне", 0),
         MUSIC_HIDE_EDITORIAL("music_hide_editorial", false, "Музыка: скрыть «Собрано редакцией»", 0),
         MUSIC_RECENT("music_recent", false, "Музыка: раздел «Недавнее»", 0);

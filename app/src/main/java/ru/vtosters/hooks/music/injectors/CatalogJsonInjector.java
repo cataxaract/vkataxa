@@ -4,6 +4,7 @@ import android.util.Log;
 import bruhcollective.itaysonlab.libvkx.client.LibVKXClient;
 import com.vk.core.network.Network;
 import com.vk.core.util.DeviceIdProvider;
+import com.vk.dto.music.Playlist;
 import okhttp3.Request;
 import okhttp3.Response;
 import org.json.JSONArray;
@@ -20,7 +21,10 @@ import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.sponsorpost.utils.GzipDecompressor;
 
 import java.io.IOException;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import static com.vk.core.network.Network.ClientType.CLIENT_API;
 import static ru.vtosters.hooks.DateHook.getLocale;
@@ -40,8 +44,12 @@ public class CatalogJsonInjector {
         var catalog = json.optJSONObject("catalog");
         var oldItems = catalog != null ? catalog.optJSONArray("sections") : null;
         var useOldAppVer = getBoolValue("useOldAppVer", false);
-        var isUsersCatalog = oldItems.optJSONObject(0).optString("url").equals("https://vk.com/audios" + getUserId() + "?section=" + (useOldAppVer ? "all" : "general"));
-        var blocks = oldItems.optJSONObject(0).optJSONArray("blocks");
+        JSONObject home = oldItems == null ? null : oldItems.optJSONObject(0);
+        if (home == null) {
+            return json;
+        }
+        var isUsersCatalog = home.optString("url").equals("https://vk.com/audios" + getUserId() + "?section=" + (useOldAppVer ? "all" : "general"));
+        var blocks = home.optJSONArray("blocks");
 
         if (isUsersCatalog && blocks != null) {
             hideEditorialPlaylists(blocks);
@@ -49,6 +57,13 @@ public class CatalogJsonInjector {
                 fixDailyMix(blocks);
 
                 removeUnsupportedLayouts(blocks);
+                HookGuard.safe("CatalogJsonInjector", () -> {
+                    try {
+                        addRecentPlaylists(json, blocks);
+                    } catch (JSONException error) {
+                        throw new IllegalStateException("Recent catalog block", error);
+                    }
+                });
 
                 if (Preferences.getBoolValue("playlistsCatalogs", true)) {
                     fetchCatalogId("https://vk.com/audio?section=my_playlists", oldItems);
@@ -92,6 +107,51 @@ public class CatalogJsonInjector {
         }
 
         return json;
+    }
+
+    private static void addRecentPlaylists(JSONObject json, JSONArray blocks) throws JSONException {
+        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)) {
+            return;
+        }
+        List<Playlist> recent = repo().recentPlaylists().get();
+        if (recent.isEmpty()) {
+            return;
+        }
+        JSONArray rootPlaylists = json.optJSONArray("playlists");
+        if (rootPlaylists == null) {
+            rootPlaylists = new JSONArray();
+        }
+        Set<String> present = new HashSet<>();
+        for (int i = 0; i < rootPlaylists.length(); i++) {
+            JSONObject item = rootPlaylists.optJSONObject(i);
+            if (item != null && item.has("owner_id") && item.has("id")) {
+                present.add(item.optInt("owner_id") + "_" + item.optInt("id"));
+            }
+        }
+        JSONArray ids = new JSONArray();
+        for (Playlist playlist : recent) {
+            if (playlist == null || playlist.a == 0) {
+                continue;
+            }
+            String id = playlist.v1();
+            if (present.add(id)) {
+                rootPlaylists.put(playlist.J());
+            }
+            ids.put(id);
+        }
+        if (ids.length() == 0) {
+            return;
+        }
+        JSONObject header = getCatalogHeader("Недавнее").put("id", "vt_recent_header");
+        JSONObject cards = new JSONObject()
+                .put("id", "vt_recent_cards")
+                .put("data_type", "music_playlists")
+                .put("layout", new JSONObject().put("name", "large_slider").put("is_editable", 0))
+                .put("playlists_ids", ids);
+        json.put("playlists", rootPlaylists);
+        blocks.put(getCatalogSeparator().put("id", "vt_recent_separator"));
+        blocks.put(header);
+        blocks.put(cards);
     }
 
     public static void catalogInjector(JSONObject json) {

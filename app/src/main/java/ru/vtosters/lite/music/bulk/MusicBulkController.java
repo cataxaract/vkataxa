@@ -41,16 +41,14 @@ import ru.vtosters.lite.music.repository.MusicBulkService;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
 import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
-import ru.vtosters.lite.utils.music.MusicTrackUtils;
 
 /**
- * TEMP-UI(MU-02): long-press on a music row opens a multi-choice dialog; the action panel is a
+ * TEMP-UI(MU-02): selection stays on the music list; the action panel is a
  * normal dialog and the running queue has its own progress dialog. Remove after the redesign.
  */
 public final class MusicBulkController {
 
     private static final String TAG = "MusicBulk";
-    private static final int MAX_TRACKS_IN_DIALOG = 300;
     private static final int PLAYLIST_SELECT_ACTION_ID = View.generateViewId();
 
     private static final Set<RecyclerView> INSTALLED =
@@ -67,7 +65,8 @@ public final class MusicBulkController {
     }
 
     public static void onActivityResumed(Activity activity) {
-        if (activity == null || !FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)) {
+        if (activity == null || (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)
+                && !FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE))) {
             return;
         }
         View decor = activity.getWindow().getDecorView();
@@ -119,6 +118,9 @@ public final class MusicBulkController {
         if (recyclerView.getId() == R.id.music_playlist_content_list && recyclerView.isShown()) {
             HookGuard.safe(TAG, () -> installPlaylistSelectionAction(recyclerView));
         }
+        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)) {
+            return;
+        }
         if (INSTALLED.add(recyclerView)) {
             recyclerView.addOnChildAttachStateChangeListener(
                     new RecyclerView.OnChildAttachStateChangeListener() {
@@ -148,6 +150,7 @@ public final class MusicBulkController {
             if (toolbar.getMenu().findItem(R.id.playlist_menu) == null) {
                 continue;
             }
+            PlaylistSmartShuffle.install(toolbar, recyclerView);
 
             MenuItem action = toolbar.getMenu().findItem(PLAYLIST_SELECT_ACTION_ID);
             boolean enabled = FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK);
@@ -206,6 +209,9 @@ public final class MusicBulkController {
         }
 
         View.OnLongClickListener listener = view -> {
+            if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)) {
+                return false;
+            }
             Activity activity = findActivity(view.getContext());
             if (activity == null) {
                 return false;
@@ -248,79 +254,8 @@ public final class MusicBulkController {
     }
 
     private static boolean openSelection(Activity activity, RecyclerView recyclerView, int position) {
-        List<MusicTrack> tracks = MusicTrackResolver.tracks(recyclerView);
-        if (tracks.isEmpty()) {
-            return false;
-        }
-
-        String truncated = null;
-        List<MusicTrack> visibleTracks = tracks;
-        if (tracks.size() > MAX_TRACKS_IN_DIALOG) {
-            visibleTracks = new ArrayList<>(tracks.subList(0, MAX_TRACKS_IN_DIALOG));
-            truncated = "Показаны первые " + MAX_TRACKS_IN_DIALOG + " треков";
-        }
-
-        String[] titles = new String[visibleTracks.size()];
-        boolean[] checked = new boolean[visibleTracks.size()];
-        MusicTrack pressed = MusicTrackResolver.trackAt(recyclerView, position);
-        String pressedId = pressed == null ? null : pressed.y1();
-        for (int i = 0; i < visibleTracks.size(); i++) {
-            MusicTrack track = visibleTracks.get(i);
-            titles[i] = titleOf(track);
-            checked[i] = pressedId != null && pressedId.equals(track.y1());
-        }
-
-        List<MusicTrack> selectedTracks = visibleTracks;
-        String finalTruncated = truncated;
-        AlertDialog dialog = new VkAlertDialog.Builder(activity)
-                .setTitle("Выбрать треки")
-                .setMultiChoiceItems(titles, checked, (d, which, isChecked) -> checked[which] = isChecked)
-                .setPositiveButton("Далее", null)
-                .setNeutralButton("Все", null)
-                .setNegativeButton("Отмена", null)
-                .create();
-
-        dialog.setOnShowListener(d -> {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                List<MusicTrack> selected = new ArrayList<>();
-                for (int i = 0; i < checked.length; i++) {
-                    if (checked[i]) {
-                        selected.add(selectedTracks.get(i));
-                    }
-                }
-                if (selected.isEmpty()) {
-                    AndroidUtils.sendToast("Ничего не выбрано");
-                    return;
-                }
-                dialog.dismiss();
-                showActions(activity, selected);
-            });
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                for (int i = 0; i < checked.length; i++) {
-                    checked[i] = true;
-                    dialog.getListView().setItemChecked(i, true);
-                }
-            });
-        });
-        dialog.show();
-        if (finalTruncated != null) {
-            AndroidUtils.sendToast(finalTruncated);
-        }
-        return true;
-    }
-
-    private static String titleOf(MusicTrack track) {
-        if (track == null) {
-            return "";
-        }
-        String title = track.f == null ? "" : track.f;
-        String artist = "";
-        try {
-            artist = MusicTrackUtils.getArtists(track);
-        } catch (Throwable ignored) {
-            // keep title only
-        }
-        return artist == null || artist.isEmpty() ? title : artist + " — " + title;
+        return PlaylistTrackSelection.start(activity, recyclerView, position,
+                tracks -> HookGuard.safe(TAG, () -> showActions(activity, tracks)));
     }
 
     private static void showActions(Activity activity, List<MusicTrack> tracks) {

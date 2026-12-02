@@ -32,6 +32,13 @@ public class LifecycleUtils {
                 ru.vtosters.hooks.other.Preferences.applyStrictModePolicy(); // SEC-02: late main-thread policy
                 ru.vtosters.lite.music.bulk.MusicBulkController.onActivityResumed(activity); // MU-02
                 ru.vtosters.hooks.music.PlayerQueueHook.onActivityResumed(activity);
+                ru.vtosters.lite.music.smart.SmartShuffleController.get().onActivityResumed(); // MU-17
+                if (activity instanceof MainActivity && ru.vtosters.lite.core.flags.FeatureFlags.isEnabled(
+                        ru.vtosters.lite.core.flags.FeatureFlags.Flag.MUSIC_RECENT)) {
+                    ru.vtosters.lite.core.guard.HookGuard.safe("MusicRecent", () -> {
+                        ru.vtosters.lite.music.repository.MusicRepositoryImpl.get().recentPlaylists();
+                    });
+                }
                 ru.vtosters.hooks.music.MusicBackgroundPlayback.onActivityResumed(activity); // BG-01
             }
 

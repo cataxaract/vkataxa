@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 package ru.vtosters.lite.music.spotify;
 
+import com.vk.api.sdk.exceptions.VKApiExecutionException;
 import com.vk.dto.music.MusicTrack;
 import com.vk.dto.music.Playlist;
 
@@ -12,26 +13,47 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import ru.vtosters.lite.core.log.VtLog;
+import ru.vtosters.lite.core.net.RateLimiter;
 import ru.vtosters.lite.utils.music.MusicTrackUtils;
 
 /**
- * MU-14: read-only duplicate report for "Моя музыка" and all VK playlists.
+ * MU-14: read-only duplicate report for "Моя музыка" and selected VK playlists.
  * Exact duplicates are grouped by VK track id ({@link MusicTrack#y1()}); near duplicates are
  * grouped by normalized artist/title/duration. No add/delete/search calls are made here.
  */
 public final class MusicDedupe {
     private static final int MAX_EXAMPLES = 5;
+    private static final String TAG = "VKataxaMusic";
+
+    public enum Kind {
+        MY_MUSIC,
+        PLAYLIST
+    }
+
+    public enum Status {
+        OK,
+        ERROR,
+        CAPTCHA,
+        FLOOD,
+        ACCOUNT_CHANGED,
+        NOT_SCANNED
+    }
 
     private MusicDedupe() {
     }
 
-    public static Report scan() throws Exception {
-        List<Section> sections = new ArrayList<>();
+    /**
+     * Returns selectable areas without reading their tracks. Only playlist metadata is loaded.
+     */
+    public static List<LibrarySection> librarySections() throws Exception {
         int account = VkPlaylistApi.currentUserId();
-        sections.add(analyze(account, "Моя музыка", account, 0, true, VkPlaylistApi.getMyMusic()));
+        List<LibrarySection> result = new ArrayList<>();
+        result.add(LibrarySection.myMusic(account));
 
-        List<Playlist> playlists = VkPlaylistApi.getUserPlaylists();
+        List<Playlist> playlists = VkPlaylistApi.getUserPlaylists(account);
         if (playlists != null) {
+            Set<String> seen = new LinkedHashSet<>();
             for (Playlist playlist : playlists) {
                 if (playlist == null) {
                     continue;
@@ -40,17 +62,153 @@ public final class MusicDedupe {
                 if (ids == null) {
                     continue;
                 }
+                String key = ids[0] + "_" + ids[1];
+                if (!seen.add(key)) {
+                    continue;
+                }
                 String name = playlist.g == null || playlist.g.isEmpty()
                         ? "Плейлист" : playlist.g;
-                sections.add(analyze(account, name, ids[0], ids[1], false,
-                        VkPlaylistApi.getPlaylistTracks(ids[0], ids[1])));
+                result.add(LibrarySection.playlist(account, name, ids[0], ids[1]));
             }
         }
-        return new Report(sections);
+        return result;
     }
 
-    private static Section analyze(int account, String name, int ownerId, int playlistId,
-                                   boolean myMusic, List<MusicTrack> tracks) {
+    /**
+     * Legacy scan of all areas. Keeps the old contract: the first read error is thrown.
+     */
+    public static Report scan() throws Exception {
+        int account = VkPlaylistApi.currentUserId();
+        List<LibrarySection> selected = librarySections();
+        List<Section> sections = new ArrayList<>();
+        for (LibrarySection ref : selected) {
+            sections.add(readSection(ref, account));
+        }
+        return new Report(sections, account, true, null);
+    }
+
+    /**
+     * Read-only scan of explicitly selected areas. Only the selected areas are read.
+     * Per-area failures are reported; account change and VK 9/14 stop the scan without retries.
+     */
+    public static Report scanSelection(List<LibrarySection> selected, int account) {
+        Map<String, LibrarySection> unique = new LinkedHashMap<>();
+        if (selected != null) {
+            for (LibrarySection ref : selected) {
+                if (ref != null && !unique.containsKey(ref.key())) {
+                    unique.put(ref.key(), ref);
+                }
+            }
+        }
+        List<LibrarySection> refs = new ArrayList<>(unique.values());
+        List<Section> sections = new ArrayList<>();
+        if (refs.isEmpty()) {
+            return new Report(sections, account, true, null);
+        }
+        if (account <= 0) {
+            for (LibrarySection ref : refs) {
+                sections.add(failed(ref, Status.ERROR, "Аккаунт не определён"));
+            }
+            return new Report(sections, account, false, "Аккаунт не определён");
+        }
+        if (VkPlaylistApi.currentUserId() != account) {
+            for (LibrarySection ref : refs) {
+                sections.add(failed(ref, Status.ACCOUNT_CHANGED, "Аккаунт сменился"));
+            }
+            return new Report(sections, account, false, "Аккаунт сменился");
+        }
+
+        String stopReason = null;
+        for (int i = 0; i < refs.size(); i++) {
+            LibrarySection ref = refs.get(i);
+            if (ref.account != account) {
+                stopReason = "Аккаунт сменился";
+                sections.add(failed(ref, Status.ACCOUNT_CHANGED, stopReason));
+                addNotScanned(refs, i + 1, sections);
+                break;
+            }
+            try {
+                sections.add(readSection(ref, account));
+            } catch (VkPlaylistApi.AccountChangedException error) {
+                stopReason = "Аккаунт сменился во время чтения";
+                sections.add(failed(ref, Status.ACCOUNT_CHANGED, stopReason));
+                addNotScanned(refs, i + 1, sections);
+                break;
+            } catch (VKApiExecutionException error) {
+                int code = error.d();
+                if (RateLimiter.isCaptcha(code)) {
+                    stopReason = "VK captcha (error 14): проверка остановлена";
+                    sections.add(failed(ref, Status.CAPTCHA, stopReason));
+                    addNotScanned(refs, i + 1, sections);
+                    break;
+                }
+                if (RateLimiter.isFloodControl(code)) {
+                    stopReason = "VK flood control (error 9): проверка остановлена";
+                    sections.add(failed(ref, Status.FLOOD, stopReason));
+                    addNotScanned(refs, i + 1, sections);
+                    break;
+                }
+                sections.add(failed(ref, Status.ERROR, "VK API error " + code));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                stopReason = "Проверка прервана";
+                sections.add(failed(ref, Status.ERROR, stopReason));
+                addNotScanned(refs, i + 1, sections);
+                break;
+            } catch (Exception error) {
+                if (error instanceof RateLimiter.CaptchaRequiredException) {
+                    stopReason = "VK captcha (error 14): проверка остановлена";
+                    sections.add(failed(ref, Status.CAPTCHA, stopReason));
+                    addNotScanned(refs, i + 1, sections);
+                    break;
+                }
+                VtLog.w(TAG, "dedupe section failed: " + ref.kind + " " + ref.ownerId + "_" + ref.playlistId, error);
+                String message = error.getMessage() == null
+                        ? error.getClass().getSimpleName() : error.getMessage();
+                sections.add(failed(ref, Status.ERROR, message));
+            }
+        }
+
+        boolean complete = stopReason == null && sections.size() == refs.size();
+        if (complete) {
+            for (Section section : sections) {
+                if (section.status != Status.OK) {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if (!complete && stopReason == null) {
+            stopReason = "Часть областей не проверена";
+        }
+        return new Report(sections, account, complete, stopReason);
+    }
+
+    private static Section readSection(LibrarySection ref, int account) throws Exception {
+        List<MusicTrack> tracks = ref.myMusic
+                ? VkPlaylistApi.getMyMusic(account)
+                : VkPlaylistApi.getPlaylistTracks(account, ref.ownerId, ref.playlistId);
+        if (VkPlaylistApi.currentUserId() != account) {
+            throw new VkPlaylistApi.AccountChangedException();
+        }
+        return analyze(ref.name, account, ref.ownerId, ref.playlistId, ref.myMusic, tracks,
+                Status.OK, null);
+    }
+
+    private static Section failed(LibrarySection ref, Status status, String error) {
+        return new Section(ref.name, ref.account, ref.ownerId, ref.playlistId, ref.myMusic, 0,
+                new ArrayList<>(), new ArrayList<>(), status, error);
+    }
+
+    private static void addNotScanned(List<LibrarySection> refs, int from, List<Section> sections) {
+        for (int i = from; i < refs.size(); i++) {
+            sections.add(failed(refs.get(i), Status.NOT_SCANNED, "Область не проверена"));
+        }
+    }
+
+    private static Section analyze(String name, int account, int ownerId, int playlistId,
+                                   boolean myMusic, List<MusicTrack> tracks,
+                                   Status status, String error) {
         if (tracks == null) {
             tracks = new ArrayList<>();
         }
@@ -94,7 +252,8 @@ public final class MusicDedupe {
             }
         }
 
-        return new Section(name, account, ownerId, playlistId, myMusic, tracks.size(), exact, similar);
+        return new Section(name, account, ownerId, playlistId, myMusic, tracks.size(),
+                exact, similar, status, error);
     }
 
     public static String display(MusicTrack track) {
@@ -144,6 +303,58 @@ public final class MusicDedupe {
         }
     }
 
+    public static final class LibrarySection {
+        public final Kind kind;
+        public final int account;
+        public final String name;
+        public final int ownerId;
+        public final int playlistId;
+        public final boolean myMusic;
+        private final String key;
+
+        private LibrarySection(Kind kind, int account, String name, int ownerId, int playlistId) {
+            this.kind = kind;
+            this.account = account;
+            this.name = name;
+            this.ownerId = ownerId;
+            this.playlistId = playlistId;
+            this.myMusic = kind == Kind.MY_MUSIC;
+            this.key = kind + ":" + account + ":" + ownerId + ":" + playlistId;
+        }
+
+        static LibrarySection myMusic(int account) {
+            return new LibrarySection(Kind.MY_MUSIC, account, "Моя музыка", account, 0);
+        }
+
+        static LibrarySection playlist(int account, String name, int ownerId, int playlistId) {
+            return new LibrarySection(Kind.PLAYLIST, account, name, ownerId, playlistId);
+        }
+
+        public boolean isMyMusic() {
+            return kind == Kind.MY_MUSIC;
+        }
+
+        public String key() {
+            return key;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof LibrarySection
+                    && key.equals(((LibrarySection) other).key);
+        }
+
+        @Override
+        public int hashCode() {
+            return key.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return name;
+        }
+    }
+
     public static final class Group {
         public final List<MusicTrack> tracks;
 
@@ -162,9 +373,11 @@ public final class MusicDedupe {
         public final int total;
         public final List<Group> exact;
         public final List<Group> similar;
+        public final Status status;
+        public final String error;
 
         Section(String name, int account, int ownerId, int playlistId, boolean myMusic, int total,
-                List<Group> exact, List<Group> similar) {
+                List<Group> exact, List<Group> similar, Status status, String error) {
             this.name = name;
             this.account = account;
             this.ownerId = ownerId;
@@ -173,6 +386,29 @@ public final class MusicDedupe {
             this.total = total;
             this.exact = exact;
             this.similar = similar;
+            this.status = status;
+            this.error = error;
+        }
+
+        public boolean isComplete() {
+            return status == Status.OK;
+        }
+
+        public String statusText() {
+            switch (status) {
+                case OK:
+                    return "проверено";
+                case CAPTCHA:
+                    return "остановлено: captcha";
+                case FLOOD:
+                    return "остановлено: flood control";
+                case ACCOUNT_CHANGED:
+                    return "аккаунт сменился";
+                case NOT_SCANNED:
+                    return "не проверено";
+                default:
+                    return "ошибка";
+            }
         }
 
         public int exactGroups() {
@@ -194,9 +430,19 @@ public final class MusicDedupe {
 
     public static final class Report {
         public final List<Section> sections;
+        public final int account;
+        public final boolean complete;
+        public final String stopReason;
 
-        Report(List<Section> sections) {
+        Report(List<Section> sections, int account, boolean complete, String stopReason) {
             this.sections = sections;
+            this.account = account;
+            this.complete = complete;
+            this.stopReason = stopReason;
+        }
+
+        public boolean partial() {
+            return !complete;
         }
 
         public String toText() {
@@ -207,6 +453,9 @@ public final class MusicDedupe {
             int totalSimilar = 0;
 
             for (Section section : sections) {
+                if (!section.isComplete()) {
+                    continue;
+                }
                 totalTracks += section.total;
                 totalExact += section.exactGroups();
                 totalExtra += section.extra();
@@ -222,10 +471,27 @@ public final class MusicDedupe {
                 result.append('\n');
             }
 
+            for (Section section : sections) {
+                if (section.isComplete()) {
+                    continue;
+                }
+                result.append(section.name).append(": ").append(section.statusText());
+                if (section.error != null && !section.error.isEmpty()) {
+                    result.append(" (").append(section.error).append(')');
+                }
+                result.append('\n');
+            }
+
             result.append("Итого: ").append(totalTracks).append(" треков · точных групп ")
                     .append(totalExact).append(" · лишних ").append(totalExtra)
-                    .append(" · похожих групп ").append(totalSimilar).append('\n')
-                    .append("Отметь треки для удаления; по умолчанию ничего не выбрано.");
+                    .append(" · похожих групп ").append(totalSimilar).append('\n');
+            if (complete) {
+                result.append("Отметь треки для удаления; по умолчанию ничего не выбрано.");
+            } else {
+                result.append("Проверка неполная: ")
+                        .append(stopReason == null ? "часть областей не проверена" : stopReason)
+                        .append('.');
+            }
             return result.toString();
         }
 

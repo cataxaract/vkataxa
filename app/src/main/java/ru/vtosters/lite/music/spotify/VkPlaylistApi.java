@@ -51,12 +51,17 @@ final class VkPlaylistApi {
     }
 
     static List<Playlist> getUserPlaylists() throws Exception {
+        return getUserPlaylists(currentUserId());
+    }
+
+    static List<Playlist> getUserPlaylists(int account) throws Exception {
+        ensureAccount(account);
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<UserPlaylists> result = new AtomicReference<>();
         AtomicReference<Throwable> error = new AtomicReference<>();
 
         LIMITER.acquire();
-        new AudioGetPlaylists.b(currentUserId())
+        new AudioGetPlaylists.b(account)
                 .a()
                 .a(new ApiCallback<UserPlaylists>() {
                     @Override
@@ -74,6 +79,7 @@ final class VkPlaylistApi {
                 .a();
 
         await(latch, error);
+        ensureAccount(account);
         UserPlaylists value = result.get();
         return value == null ? new ArrayList<>() : new ArrayList<>(value.b());
     }
@@ -368,8 +374,13 @@ final class VkPlaylistApi {
     }
 
     static List<MusicTrack> getPlaylistTracks(int ownerId, int playlistId) throws Exception {
+        return getPlaylistTracks(currentUserId(), ownerId, playlistId);
+    }
+
+    static List<MusicTrack> getPlaylistTracks(int account, int ownerId, int playlistId) throws Exception {
         List<MusicTrack> result = new ArrayList<>();
         for (int offset = 0; offset < 2000; offset += PAGE) {
+            ensureAccount(account);
             CountDownLatch latch = new CountDownLatch(1);
             AtomicReference<List<MusicTrack>> page = new AtomicReference<>();
             AtomicReference<Throwable> error = new AtomicReference<>();
@@ -395,6 +406,7 @@ final class VkPlaylistApi {
                     .a();
 
             await(latch, error);
+            ensureAccount(account);
             List<MusicTrack> tracks = page.get();
             if (tracks == null || tracks.isEmpty()) {
                 break;
@@ -408,10 +420,15 @@ final class VkPlaylistApi {
     }
 
     static List<MusicTrack> getMyMusic() throws Exception {
+        return getMyMusic(currentUserId());
+    }
+
+    static List<MusicTrack> getMyMusic(int account) throws Exception {
         List<MusicTrack> result = new ArrayList<>();
         int count = 100;
         for (int offset = 0; offset < 20000; offset += count) {
-            List<MusicTrack> page = getMyMusicPage(count, offset);
+            ensureAccount(account);
+            List<MusicTrack> page = getMyMusicPage(account, count, offset);
             if (page.isEmpty()) {
                 break;
             }
@@ -423,13 +440,14 @@ final class VkPlaylistApi {
         return result;
     }
 
-    private static List<MusicTrack> getMyMusicPage(int count, int offset) throws Exception {
+    private static List<MusicTrack> getMyMusicPage(int account, int count, int offset) throws Exception {
+        ensureAccount(account);
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<List<MusicTrack>> page = new AtomicReference<>();
         AtomicReference<Throwable> error = new AtomicReference<>();
 
         LIMITER.acquire();
-        new AudioGet(currentUserId())
+        new AudioGet(account)
                 .b(count)
                 .c(offset)
                 .a(new ApiCallback<List<MusicTrack>>() {
@@ -448,6 +466,7 @@ final class VkPlaylistApi {
                 .a();
 
         await(latch, error);
+        ensureAccount(account);
         List<MusicTrack> tracks = page.get();
         return tracks == null ? new ArrayList<>() : tracks;
     }
@@ -535,6 +554,18 @@ final class VkPlaylistApi {
             return Math.max(10, Math.min(600, value));
         } catch (Throwable ignored) {
             return ADD_BUDGET_PER_HOUR;
+        }
+    }
+
+    private static void ensureAccount(int account) throws AccountChangedException {
+        if (currentUserId() != account) {
+            throw new AccountChangedException();
+        }
+    }
+
+    static final class AccountChangedException extends Exception {
+        AccountChangedException() {
+            super("account changed during read");
         }
     }
 
