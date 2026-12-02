@@ -637,7 +637,7 @@
 .end method
 
 .method private final a(Ljava/util/List;)V
-    .locals 1
+    .locals 2
     .annotation system Ldalvik/annotation/Signature;
         value = {
             "(",
@@ -648,6 +648,7 @@
     .end annotation
 
     .line 9
+    :try_start
     iput-object p1, p0, Lcom/vk/music/view/ThumbsImageView;->h:Ljava/util/List;
 
     .line 10
@@ -662,6 +663,14 @@
     .line 11
     :cond_0
     invoke-direct {p0, p1}, Lcom/vk/music/view/ThumbsImageView;->b(Ljava/util/List;)V
+    :try_end
+    .catch Ljava/lang/Exception; {:try_start .. :try_end} :catch
+
+    return-void
+
+    :catch
+    move-exception v0
+    invoke-static {v0}, Lcom/vk/log/L;->a(Ljava/lang/Throwable;)V
 
     return-void
 .end method
