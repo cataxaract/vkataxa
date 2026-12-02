@@ -1,9 +1,4 @@
-## v1.1.5
-
-### Security
-- VK access tokens no longer appear in URLs: the `vkscripts.ru` STAT webview was removed and `AudioGet` no longer sends `access_key=<token>`; tokens stay in `Authorization` headers.
-- `VtLog` now redacts stack traces and JSON/query secrets (`access_token`, `refresh_token`, `client_secret`, `session_key`, `password`, `token`, `sk`); `CrashReporter` sanitizes saved/uploaded crash logs. Last.fm no longer logs its session key or raw auth response; Spotify exceptions no longer include raw response bodies.
-- VK Me OAuth credentials moved from the URL query to a POST form body.
+## v1.1.6
 
 ### Added
 - Smart shuffle (MU-17, `music_smart_shuffle`, off by default): the player shuffle control cycles ordered → shuffle → smart; smart mode inserts a VK recommendation after every N source tracks, marks it in the queue and player, stores the interval in Music settings, and keeps the current track when the mode changes. Recommendations are read-only and the playlist itself is not modified.
@@ -19,6 +14,28 @@
 ### Fixed
 - BUG-62: `SpotifyImportActivity` no longer crashes with `RejectedExecutionException` when a stale import dialog or a late callback submits work after `onDestroy`; late UI callbacks are dropped, executor rejection is caught, and a paused job is preserved.
 - BUG-63: native `ThumbsImageView` thumbnail binding is guarded against exceptions; a failed cover update leaves the placeholder/previous image instead of crashing the music list.
+
+### Verified
+- `compileDevJavaWithJavac` and `buildVTLDev` succeed; APK is signed and verified.
+- BUG-63 was smoke-tested on the device: about 800 tracks of My Music were scrolled in both directions, rows without covers showed placeholders, and the crash buffer/AndroidRuntime remained empty.
+- MU-17 was checked on the device with a 100-track queue: smart mode reported `source=100`, inserted a recommendation after the configured interval, and preserved the current track on mode change. MU-14's screen was checked on the phone; TalkBack acceptance is partial.
+
+### Known limitations
+- Full runtime acceptance was not run: A→B→A switching, resume-import, real sync, destructive dedupe deletion, STAT/VKMe scenarios, owner-target imports, and timeout/cancel late callbacks still need a controlled test account/playlist.
+- MU-17 has a 50-inserts-per-session cap, snapshots only the currently loaded queue, and can insert a late recommendation after a manual skip; VK 9/14 was not tested on the device. The flag remains off.
+- MU-14's full destructive acceptance and TalkBack pass are still pending. `music_compact_mini_player` and `music_recent` remain off by default; their UI acceptance is partial.
+- BUG-16 captcha remains an honest pause with saved progress; manual captcha entry is not implemented.
+- Spotify→VK mirroring is not implemented; a Spotify Developer App in development mode requires Premium for its owner, so this build does not promise a no-Premium API sync.
+- APK metadata remains VK 5.56.1 (4839); the mod release is 1.1.6.
+
+## v1.1.5
+
+### Security
+- VK access tokens no longer appear in URLs: the `vkscripts.ru` STAT webview was removed and `AudioGet` no longer sends `access_key=<token>`; tokens stay in `Authorization` headers.
+- `VtLog` now redacts stack traces and JSON/query secrets (`access_token`, `refresh_token`, `client_secret`, `session_key`, `password`, `token`, `sk`); `CrashReporter` sanitizes saved/uploaded crash logs. Last.fm no longer logs its session key or raw auth response; Spotify exceptions no longer include raw response bodies.
+- VK Me OAuth credentials moved from the URL query to a POST form body.
+
+### Fixed
 - BUG-51: local imports remember the selected track set in `music_import.db` v6 and resume only that set; legacy jobs without a set require an explicit selection.
 - BUG-52: sync keeps the previous source→VK mapping when a match misses; a VK track is removed only when its source disappeared or was remapped.
 - BUG-53: dedupe refuses to delete the last distinct UID in a group, deduplicates commands per UID, and blocks a stale plan after an account switch.
@@ -26,19 +43,17 @@
 - BUG-48/BUG-55: sync/import journal, items and Spotify mapping are scoped to the account that launched the import; the target playlist owner is used only for VK API calls.
 - BUG-44/BUG-47/BUG-56: a 30-second add timeout no longer refunds the hourly budget (conservative), a CSV resume locks other actions until parsing finishes, and an operation token prevents late callbacks from changing a newer import. Adds require a persisted budget reservation and intent.
 
+### Added
+- Backend for the future “Недавнее” music section (UI-MU-05): `MusicRepository.recentPlaylists()` / `refreshRecentPlaylists()` behind `music_recent` (off by default). The server recent feed returns tracks; their unique album/playlist-like objects are exposed (limit 20, account-scoped, 15-minute TTL). This is not guaranteed to be the original playback playlist and the UI section is not added yet.
+
 ### Verified
-- `compileDevJavaWithJavac` and `buildVTLDev` succeed; APK is signed and verified.
-- BUG-63 was smoke-tested on the device: about 800 tracks of My Music were scrolled in both directions, rows without covers showed placeholders, and the crash buffer/AndroidRuntime remained empty.
-- MU-17 was checked on the device with a 100-track queue: smart mode reported `source=100`, inserted a recommendation after the configured interval, and preserved the current track on mode change. MU-14's screen was checked on the phone; TalkBack acceptance is partial.
+- `compileDevJavaWithJavac` and `buildVTLDev` succeed; APK installed over the previous build on the test device. App launch, Music home, My Music, Playlists, track action sheet and Settings open without a FATAL exception.
 - Synthetic sqlite migrations v5→v6 (`music_import.db`) and v2→v3 (`vt_lite_cache_playlists.db`) preserve jobs/legacy rows; sync and dedupe scenario tables were checked.
 
 ### Known limitations
-- Full runtime acceptance was not run: A→B→A switching, resume-import, real sync, destructive dedupe deletion, STAT/VKMe scenarios, owner-target imports, and timeout/cancel late callbacks still need a controlled test account/playlist.
+- Full runtime acceptance was not run: A→B→A switching, resume-import, real sync, dedupe deletion, STAT/VKMe scenarios, owner-target imports, and timeout/cancel late callbacks still need a controlled test account/playlist.
 - Legacy cache and Spotify mapping rows with an unknown account are preserved but hidden; there is no “claim legacy” UI yet.
-- MU-17 has a 50-inserts-per-session cap, snapshots only the currently loaded queue, and can insert a late recommendation after a manual skip; VK 9/14 was not tested on the device. The flag remains off.
-- MU-14's full destructive acceptance and TalkBack pass are still pending. `music_compact_mini_player` and `music_recent` remain off by default; their UI acceptance is partial.
-- BUG-16 captcha remains an honest pause with saved progress; manual captcha entry is not implemented.
-- Spotify→VK mirroring is not implemented; a Spotify Developer App in development mode requires Premium for its owner, so this build does not promise a no-Premium API sync.
+- `music_recent` is backend-only; UI-MU-05 is still TODO. The recent source is the album/playlist of recent tracks, not a guaranteed launch-playlist history.
 - `MusicCacheDb`/`isCachedTrack` and the LibVKX cache count remain shared across accounts; account scoping covers playlist membership, repository state and removals.
 - APK metadata remains VK 5.56.1 (4839); the mod release is 1.1.5.
 
