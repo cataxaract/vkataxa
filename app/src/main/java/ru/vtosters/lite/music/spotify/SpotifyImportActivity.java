@@ -56,14 +56,17 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 
 import ru.vtosters.hooks.other.Preferences;
 import ru.vtosters.hooks.other.ThemesUtils;
 import ru.vtosters.lite.core.flags.FeatureFlags;
+import ru.vtosters.lite.core.log.VtLog;
 import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
 
 public class SpotifyImportActivity extends AppCompatActivity {
+    private static final String TAG = "VKataxaImport";
     private static final int REQ_CSV = 7101;
     private static final int REQ_STORAGE = 7102;
     private static final int REQ_TREE = 7103;
@@ -84,6 +87,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
     private boolean resuming;
     private Future<?> currentTask;
     private volatile boolean cancelRequested;
+    private boolean destroyed;
     private String pendingCsvKey;
     private String pendingCsvName;
 
@@ -149,15 +153,15 @@ public class SpotifyImportActivity extends AppCompatActivity {
         pendingCsvName = null;
 
         showProgress("Читаем CSV...");
-        executor.execute(() -> {
+        executeIfActive(() -> {
             try (InputStream input = getContentResolver().openInputStream(uri)) {
                 if (input == null) {
                     throw new IllegalStateException("Не удалось открыть CSV");
                 }
                 CsvPlaylistParser.Result parsed = CsvPlaylistParser.parse(fileName, input);
-                main.post(() -> startCsv(parsed, key, name, source));
+                postToUi(() -> startCsv(parsed, key, name, source));
             } catch (Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     hideProgress();
                     Toast.makeText(this, "Ошибка CSV: " + message(error), Toast.LENGTH_LONG).show();
                 });
@@ -180,8 +184,48 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        main.removeCallbacksAndMessages(null);
         executor.shutdownNow();
         super.onDestroy();
+    }
+
+    private boolean isUiActive() {
+        return !destroyed && !isFinishing() && !isDestroyed();
+    }
+
+    private boolean executeIfActive(Runnable task) {
+        if (!isUiActive() || executor.isShutdown()) {
+            return false;
+        }
+        try {
+            executor.execute(task);
+            return true;
+        } catch (RejectedExecutionException rejected) {
+            VtLog.w(TAG, "executor rejected task", rejected);
+            return false;
+        }
+    }
+
+    private Future<?> submitIfActive(Runnable task) {
+        if (!isUiActive() || executor.isShutdown()) {
+            return null;
+        }
+        try {
+            return executor.submit(task);
+        } catch (RejectedExecutionException rejected) {
+            VtLog.w(TAG, "executor rejected task", rejected);
+            return null;
+        }
+    }
+
+    private void postToUi(Runnable action) {
+        main.post(() -> {
+            if (!isUiActive()) {
+                return;
+            }
+            action.run();
+        });
     }
 
     private void buildUi() {
@@ -282,13 +326,13 @@ public class SpotifyImportActivity extends AppCompatActivity {
             String state = data.getQueryParameter("state");
             if (code != null) {
                 showProgress("Подключаем Spotify...");
-                executor.execute(() -> {
+                executeIfActive(() -> {
                     try {
                         SpotifyAuth.exchangeCode(this, code, state);
                         SpotifyApi.getMeName(this);
-                        main.post(this::loadPlaylists);
+                        postToUi(this::loadPlaylists);
                     } catch (Throwable e) {
-                        main.post(() -> {
+                        postToUi(() -> {
                             hideProgress();
                             renderAuth("Не удалось подключить Spotify: " + message(e));
                         });
@@ -431,16 +475,16 @@ public class SpotifyImportActivity extends AppCompatActivity {
         }
 
         showProgress("Загружаем плейлисты...");
-        executor.execute(() -> {
+        executeIfActive(() -> {
             try {
                 String name = SpotifyApi.getMeName(this);
                 List<SpotifyPlaylist> playlists = SpotifyApi.getPlaylists(this);
-                main.post(() -> {
+                postToUi(() -> {
                     hideProgress();
                     renderPlaylists(name, playlists);
                 });
             } catch (Throwable e) {
-                main.post(() -> {
+                postToUi(() -> {
                     hideProgress();
                     renderAuth("Не удалось загрузить плейлисты: " + message(e));
                 });
@@ -725,7 +769,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         running = true;
         showProgress("Ищем аудиофайлы...");
 
-        executor.execute(() -> {
+        executeIfActive(() -> {
             try {
                 List<SpotifyTrack> tracks;
                 String source = tree.isEmpty() ? "media" : tree;
@@ -739,7 +783,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     tracks = LocalMusicScanner.scan(this, folder);
                     label = "Music/ и Download/";
                 }
-                main.post(() -> {
+                postToUi(() -> {
                     if (tracks.isEmpty()) {
                         running = false;
                         hideProgress();
@@ -754,7 +798,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     }
                 });
             } catch (Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     running = false;
                     hideProgress();
                     Toast.makeText(this, "Ошибка сканирования: " + message(error), Toast.LENGTH_LONG).show();
@@ -1046,10 +1090,10 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     private void loadLocalPlaylists(List<SpotifyTrack> tracks, String source) {
         showProgress("Загружаем плейлисты...");
-        executor.execute(() -> {
+        executeIfActive(() -> {
             try {
                 List<Playlist> playlists = VkPlaylistApi.getUserPlaylists();
-                main.post(() -> {
+                postToUi(() -> {
                     hideProgress();
                     if (playlists.isEmpty()) {
                         Toast.makeText(this, "Плейлисты не найдены", Toast.LENGTH_LONG).show();
@@ -1074,7 +1118,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                             .show();
                 });
             } catch (Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     hideProgress();
                     Toast.makeText(this, "Ошибка: " + message(error), Toast.LENGTH_LONG).show();
                 });
@@ -1103,17 +1147,17 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     private void createLocalPlaylist(List<SpotifyTrack> tracks, String name, String source) {
         showProgress("Создаём плейлист...");
-        executor.execute(() -> {
+        executeIfActive(() -> {
             try {
                 int owner = VkPlaylistApi.currentUserId();
                 Playlist playlist = VkPlaylistApi.createPlaylist(
                         owner, name, "Импортировано локально", new ArrayList<>());
-                main.post(() -> {
+                postToUi(() -> {
                     hideProgress();
                     runLocalImport(tracks, true, owner, playlist.a, source);
                 });
             } catch (Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     hideProgress();
                     Toast.makeText(this, "Не удалось создать плейлист: " + message(error),
                             Toast.LENGTH_LONG).show();
@@ -1150,10 +1194,15 @@ public class SpotifyImportActivity extends AppCompatActivity {
     private void runLocalImport(List<SpotifyTrack> tracks, boolean onlyNew,
                                 int targetOwner, int targetPlaylist, String source,
                                 boolean rememberSelection) {
+        if (!isUiActive()) {
+            running = false;
+            VtLog.i(TAG, "local import ignored: activity is not active");
+            return;
+        }
         cancelRequested = false;
         showImportProgress("Ищем треки в VK...");
 
-        SpotifyImportService.Progress progressCallback = (done, total, message) -> main.post(() -> {
+        SpotifyImportService.Progress progressCallback = (done, total, message) -> postToUi(() -> {
             if (total > 0) {
                 progress.setProgress((int) (1000f * done / total));
             }
@@ -1163,7 +1212,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         SpotifyImportService.Callback callback = new SpotifyImportService.Callback() {
             @Override
             public void onDone(SpotifyImportService.Result result) {
-                main.post(() -> {
+                postToUi(() -> {
                     cancelRequested = false;
                     running = false;
                     hideProgress();
@@ -1175,7 +1224,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
             @Override
             public void onError(Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     boolean canceled = cancelRequested;
                     cancelRequested = false;
                     running = false;
@@ -1192,7 +1241,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
             }
         };
 
-        currentTask = executor.submit(() -> SpotifyImportService.importLocalMusic(
+        currentTask = submitIfActive(() -> SpotifyImportService.importLocalMusic(
                 this,
                 tracks,
                 onlyNew,
@@ -1203,6 +1252,12 @@ public class SpotifyImportActivity extends AppCompatActivity {
                 progressCallback,
                 callback
         ));
+        if (currentTask == null) {
+            running = false;
+            hideProgress();
+            Toast.makeText(this, "Не удалось запустить импорт, попробуйте ещё раз",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     private View csvRow(SpotifySyncStore.Entry entry) {
@@ -1276,18 +1331,18 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
         running = true;
         showProgress("Удаляем плейлист...");
-        executor.execute(() -> {
+        executeIfActive(() -> {
             try {
                 VkPlaylistApi.deletePlaylist(entry.vkOwnerId, entry.vkPlaylistId);
                 SpotifySyncStore.remove(this, entry.spotifyId);
-                main.post(() -> {
+                postToUi(() -> {
                     running = false;
                     hideProgress();
                     Toast.makeText(this, "Плейлист удалён", Toast.LENGTH_SHORT).show();
                     afterImport();
                 });
             } catch (Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     running = false;
                     hideProgress();
                     Toast.makeText(
@@ -1345,7 +1400,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         cancelRequested = false;
         showImportProgress(sync ? "Синхронизируем CSV..." : "Импортируем CSV...");
 
-        SpotifyImportService.Progress progressCallback = (done, total, message) -> main.post(() -> {
+        SpotifyImportService.Progress progressCallback = (done, total, message) -> postToUi(() -> {
             if (total > 0) {
                 progress.setProgress((int) (1000f * done / total));
             }
@@ -1355,7 +1410,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         SpotifyImportService.Callback callback = new SpotifyImportService.Callback() {
             @Override
             public void onDone(SpotifyImportService.Result result) {
-                main.post(() -> {
+                postToUi(() -> {
                     cancelRequested = false;
                     running = false;
                     hideProgress();
@@ -1367,7 +1422,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
             @Override
             public void onError(Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     boolean canceled = cancelRequested;
                     cancelRequested = false;
                     running = false;
@@ -1384,13 +1439,17 @@ public class SpotifyImportActivity extends AppCompatActivity {
             }
         };
 
-        currentTask = executor.submit(() -> {
+        currentTask = submitIfActive(() -> {
             if (sync) {
                 SpotifyImportService.syncTracks(this, finalKey, finalName, parsed.tracks, source, progressCallback, callback);
             } else {
                 SpotifyImportService.importTracks(this, finalKey, finalName, parsed.tracks, source, progressCallback, callback);
             }
         });
+        if (currentTask == null) {
+            running = false;
+            hideProgress();
+        }
     }
 
     private void showNotFound(SpotifyImportService.Result result) {
@@ -1454,7 +1513,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         cancelRequested = false;
         showImportProgress(sync ? "Синхронизируем..." : "Импортируем...");
 
-        SpotifyImportService.Progress progressCallback = (done, total, message) -> main.post(() -> {
+        SpotifyImportService.Progress progressCallback = (done, total, message) -> postToUi(() -> {
             if (total > 0) {
                 progress.setProgress((int) (1000f * done / total));
             }
@@ -1464,7 +1523,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         SpotifyImportService.Callback callback = new SpotifyImportService.Callback() {
             @Override
             public void onDone(SpotifyImportService.Result result) {
-                main.post(() -> {
+                postToUi(() -> {
                     cancelRequested = false;
                     running = false;
                     hideProgress();
@@ -1476,7 +1535,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
             @Override
             public void onError(Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     boolean canceled = cancelRequested;
                     cancelRequested = false;
                     running = false;
@@ -1493,13 +1552,17 @@ public class SpotifyImportActivity extends AppCompatActivity {
             }
         };
 
-        currentTask = executor.submit(() -> {
+        currentTask = submitIfActive(() -> {
             if (sync) {
                 SpotifyImportService.syncPlaylist(this, playlist, progressCallback, callback);
             } else {
                 SpotifyImportService.importPlaylist(this, playlist, progressCallback, callback);
             }
         });
+        if (currentTask == null) {
+            running = false;
+            hideProgress();
+        }
     }
 
     private void openAuth() {
@@ -1647,14 +1710,14 @@ public class SpotifyImportActivity extends AppCompatActivity {
             final String finalSource = source;
             resuming = true; // BUG-47: block other imports while the saved URI is being parsed
             showProgress("Читаем CSV...");
-            executor.execute(() -> {
+            executeIfActive(() -> {
                 try (InputStream input = getContentResolver().openInputStream(Uri.parse(finalSource))) {
                     if (input == null) {
                         throw new IllegalStateException("Не удалось открыть CSV");
                     }
                     CsvPlaylistParser.Result parsed =
                             CsvPlaylistParser.parse(displayName(Uri.parse(finalSource)), input);
-                    main.post(() -> {
+                    postToUi(() -> {
                         if (!resuming) {
                             return;
                         }
@@ -1668,7 +1731,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                         startCsv(parsed, job.key, jobLabel(job), finalSource);
                     });
                 } catch (Throwable error) {
-                    main.post(() -> {
+                    postToUi(() -> {
                         resuming = false;
                         hideProgress();
                         Toast.makeText(this,
@@ -1693,7 +1756,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
         running = true;
         showProgress("Ищем аудиофайлы...");
-        executor.execute(() -> {
+        executeIfActive(() -> {
             try {
                 List<SpotifyTrack> tracks;
                 String label;
@@ -1705,7 +1768,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     tracks = LocalMusicScanner.scanTree(this, uri);
                     label = folderName(uri);
                 }
-                main.post(() -> {
+                postToUi(() -> {
                     if (tracks.isEmpty()) {
                         running = false;
                         hideProgress();
@@ -1740,7 +1803,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     runLocalImport(tracks, true, job.ownerId, job.playlistId, finalSource);
                 });
             } catch (Throwable error) {
-                main.post(() -> {
+                postToUi(() -> {
                     running = false;
                     hideProgress();
                     Toast.makeText(this, "Ошибка сканирования: " + message(error),
