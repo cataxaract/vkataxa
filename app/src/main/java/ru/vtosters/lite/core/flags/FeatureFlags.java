@@ -30,6 +30,7 @@ public final class FeatureFlags {
         MAX_USERBOT("max_userbot", false, "MAX: чтение выбранных чатов (read-only)", 0),
         MUSIC_LIKE("music_like", false, "Лайк в один клик и состояние «сохранено»", 0),
         MUSIC_BULK("music_bulk", false, "Музыка: мультивыбор и массовые операции", 0),
+        MUSIC_PLAYLIST_REMOVE_ITEM("music_playlist_remove_item", false, "Музыка: удаление треков из плейлиста", 0),
         MUSIC_NAV("music_nav", false, "«Моя волна»/«Главная» с любой страницы музыки", 0),
         ARTIST_LATEST("artist_latest", false, "Последние треки на странице артиста", 0),
         LOCAL_IMPORT("local_import", false, "Импорт треков из локальной папки", 0),

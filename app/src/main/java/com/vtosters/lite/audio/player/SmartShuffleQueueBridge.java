@@ -4,6 +4,7 @@ package com.vtosters.lite.audio.player;
 import com.vk.dto.music.MusicTrack;
 import com.vk.music.player.PlayerTrack;
 import com.vk.music.player.TrackInfo;
+import com.vk.music.player.LoopMode;
 import com.vtosters.lite.audio.AudioStateListener;
 
 import java.util.ArrayList;
@@ -48,6 +49,44 @@ public final class SmartShuffleQueueBridge {
     public static boolean isShuffled() {
         Player player = player();
         return player != null && player.s();
+    }
+
+    public static LoopMode loopMode() {
+        Player player = player();
+        return player == null ? LoopMode.NONE : player.g();
+    }
+
+    public static void cycleLoopMode() {
+        Player player = player();
+        if (player != null) {
+            player.a(LoopMode.a(player.g()));
+        }
+    }
+
+    public static boolean move(String uuid, String targetUuid, String currentUuid) {
+        Player player = player();
+        PlayerTrack current = current();
+        if (player == null || current == null || !currentUuid.equals(current.v1())) {
+            return false;
+        }
+        List<PlayerTrack> tracks = player.c();
+        int playing = indexOf(tracks, currentUuid);
+        int from = indexOf(tracks, uuid);
+        int to = indexOf(tracks, targetUuid);
+        if (playing < 0 || from <= playing || to <= playing || from == to) {
+            return false;
+        }
+        player.a(uuid, targetUuid);
+        return true;
+    }
+
+    private static int indexOf(List<PlayerTrack> tracks, String uuid) {
+        for (int i = 0; i < tracks.size(); i++) {
+            if (uuid.equals(tracks.get(i).v1())) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     public static boolean setShuffled(boolean shuffled) {

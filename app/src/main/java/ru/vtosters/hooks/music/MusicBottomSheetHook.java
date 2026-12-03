@@ -8,9 +8,11 @@ import com.vk.music.bottomsheets.a.MusicAction;
 import com.vk.music.common.MusicPlaybackLaunchContext;
 import com.vtosters.lite.R;
 import ru.vtosters.lite.core.flags.FeatureFlags;
+import ru.vtosters.lite.core.guard.HookGuard;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.downloaders.AudioDownloader;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
+import ru.vtosters.lite.music.bulk.MusicBulkController;
 import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.lite.utils.music.VKXUtils;
 
@@ -117,6 +119,11 @@ public class MusicBottomSheetHook {
     }
 
     public static ArrayList<MusicAction> hook(ArrayList<MusicAction> actions, Playlist playlist) {
+        // TEMP-UI(MU-02): вход в выбор треков из меню открытого плейлиста.
+        if (HookGuard.safe("MusicBottomSheetHook", false, () -> MusicBulkController.canSelectFromMenu(playlist))) {
+            actions.add(new MusicAction(MusicBulkController.PLAYLIST_SELECT_ACTION_ID, R.drawable.ic_check_24,
+                    R.string.select, R.color.caption_gray, R.string.select, false));
+        }
         if (playlist.D) return actions;
 
         if (isVkxInstalled()) actions.add(getPlayInVKXAction());
@@ -206,6 +213,9 @@ public class MusicBottomSheetHook {
     }
 
     public static boolean injectOnClick(int actionId, Playlist playlist) { // playlist inj
+        if (actionId == MusicBulkController.PLAYLIST_SELECT_ACTION_ID) {
+            return HookGuard.safe("MusicBottomSheetHook", true, () -> MusicBulkController.selectFromMenu(playlist));
+        }
         if (actionId == R.id.play_in_vkx) {
             return tryPlayInVKX(null, null, playlist);
         }

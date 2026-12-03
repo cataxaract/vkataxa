@@ -152,7 +152,7 @@ public final class MusicBulkService {
         private final Listener listener;
         private final int total;
         private final int account;
-        private final ExecutorService pool = Executors.newFixedThreadPool(THREADS);
+        private final ExecutorService pool;
         private final RateLimiter limiter = new RateLimiter(MIN_INTERVAL_MS);
         private final AtomicBoolean canceled = new AtomicBoolean();
         private final AtomicBoolean captcha = new AtomicBoolean();
@@ -171,6 +171,7 @@ public final class MusicBulkService {
             this.listener = listener;
             this.total = tracks.size();
             this.account = AccountManagerUtils.getUserId();
+            this.pool = Executors.newFixedThreadPool(action == Action.REMOVE_FROM_PLAYLIST ? 1 : THREADS);
             this.notification = MusicNotificationBuilder.buildPlaylistDownloadNotification(
                     titleFor(action), NOTIFICATION_ID);
             this.notificationCallback = MusicCallbackBuilder.buildPlaylistCallback(
@@ -250,7 +251,7 @@ public final class MusicBulkService {
                 } catch (VKApiExecutionException e) {
                     last = e;
                     limiter.onApiError(e.d());
-                    if (e.d() != RateLimiter.ERROR_FLOOD_CONTROL) {
+                    if (!RateLimiter.isFloodLike(e.d())) {
                         throw e;
                     }
                 }
@@ -440,6 +441,7 @@ public final class MusicBulkService {
     private static void removeFromPlaylist(MusicTrack track, int ownerId, int playlistId) throws Exception {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<VKApiExecutionException> error = new AtomicReference<>();
+        AtomicBoolean removed = new AtomicBoolean();
         AudioRemoveFromPlaylist.b builder = new AudioRemoveFromPlaylist.b()
                 .a(ownerId)
                 .b(playlistId);
@@ -448,6 +450,9 @@ public final class MusicBulkService {
                 .a(new ApiCallback() {
                     @Override
                     public void a(Object result) {
+                        if (result instanceof AudioRemoveFromPlaylist.c) {
+                            removed.set(((AudioRemoveFromPlaylist.c) result).a);
+                        }
                         latch.countDown();
                     }
 
@@ -459,6 +464,9 @@ public final class MusicBulkService {
                 })
                 .a();
         await(latch, error);
+        if (!removed.get()) {
+            throw new IllegalStateException("Playlist removal was not confirmed");
+        }
     }
 
     private static void download(MusicTrack track, boolean cache) throws Exception {

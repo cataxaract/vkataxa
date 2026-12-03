@@ -116,9 +116,6 @@ final class CompactMiniPlayerHook {
         private final TextView title;
         private final TextView artist;
         private final ImageView play;
-        private final ImageView shuffle;
-        private final PlayerQueueHook.ShuffleBadge shuffleBadge = new PlayerQueueHook.ShuffleBadge();
-        private SmartShuffleController.Mode shuffleMode;
         private final ThumbsImageView cover;
         private final TextView recommendation;
         private final ProgressBar progress;
@@ -150,7 +147,6 @@ final class CompactMiniPlayerHook {
             GradientDrawable surface = new GradientDrawable();
             surface.setColor(ThemesUtils.getBackgroundContent());
             surface.setCornerRadius(dp(10));
-            surface.setStroke(dp(1), androidx.core.graphics.ColorUtils.setAlphaComponent(foreground, 38));
             body.setBackground(surface);
             body.setOnClickListener(v -> host.performClick());
             addView(body, -1, -2);
@@ -180,15 +176,12 @@ final class CompactMiniPlayerHook {
             title.setTypeface(null, Typeface.BOLD);
             artist = addLabel(labels, 12, ThemesUtils.getSTextAttr());
 
-            shuffle = addControl(body, PlayerQueueHook::cycleMode);
-            // Same shuffle drawable that AudioPlayerFragment applies to its shuffle button.
-            shuffle.setImageResource(2131232623);
             ImageView previous = addControl(body, PlayerIntents::f);
-            previous.setImageResource(android.R.drawable.ic_media_previous);
+            previous.setImageResource(R.drawable.ic_skip_previous_24);
             previous.setContentDescription("Предыдущий трек");
             play = addControl(body, () -> nativePlay.performClick());
             ImageView next = addControl(body, PlayerIntents::d);
-            next.setImageResource(android.R.drawable.ic_media_next);
+            next.setImageResource(R.drawable.ic_skip_next_24);
             next.setContentDescription("Следующий трек");
 
             progress = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
@@ -261,7 +254,7 @@ final class CompactMiniPlayerHook {
             boolean isPlaying = player != null && player.l() == PlayState.PLAYING;
             if (playing == null || playing != isPlaying) {
                 playing = isPlaying;
-                play.setImageResource(isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
+                play.setImageResource(isPlaying ? R.drawable.ic_pause_24 : R.drawable.ic_play_24);
                 play.setContentDescription(isPlaying ? "Пауза" : "Воспроизвести");
             }
             TrackInfo info = player == null ? null : player.n();
@@ -278,17 +271,6 @@ final class CompactMiniPlayerHook {
             }
             float ratio = info == null ? 0f : Math.max(0f, Math.min(1f, info.j()));
             progress.setProgress(Math.round(ratio * progress.getMax()));
-            boolean showShuffle = FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE);
-            shuffle.setVisibility(showShuffle ? VISIBLE : GONE);
-            if (showShuffle) {
-                SmartShuffleController.Mode mode = SmartShuffleController.get().mode();
-                if (mode != shuffleMode && shuffle.getWidth() > 0) {
-                    shuffleMode = mode;
-                    PlayerQueueHook.updateShuffle(shuffle, shuffleBadge);
-                    shuffle.setImageTintList(ColorStateList.valueOf(mode == SmartShuffleController.Mode.ORDERED
-                            ? ThemesUtils.getTextAttr() : ThemesUtils.getAccentColor()));
-                }
-            }
         }
 
         private void copyText(TextView source, TextView destination) {

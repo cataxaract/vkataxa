@@ -2,6 +2,7 @@
 package ru.vtosters.hooks.music;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -14,8 +15,9 @@ import androidx.appcompat.widget.TooltipCompat;
 import androidx.viewpager.widget.PagerAdapter;
 import androidx.viewpager.widget.ViewPager;
 
-import com.vk.music.PlayerIntents;
+import com.vk.music.player.LoopMode;
 import com.vtosters.lite.R;
+import com.vtosters.lite.audio.player.SmartShuffleQueueBridge;
 
 import ru.vtosters.hooks.other.ThemesUtils;
 import ru.vtosters.lite.core.flags.FeatureFlags;
@@ -24,11 +26,15 @@ import ru.vtosters.lite.music.smart.SmartShuffleController;
 import ru.vtosters.lite.utils.AndroidUtils;
 
 import java.util.WeakHashMap;
+import java.util.Collections;
+import java.util.Set;
 
 public final class PlayerQueueHook {
     // AudioPlayerFragment routes this resource ID to PlayerModel.C0 (native shuffle).
     private static final int SHUFFLE_CONTROL_ID = 2131364901;
+    private static final int REPEAT_CONTROL_ID = 2131364693;
     private static final WeakHashMap<View, Drawable> SMART_BADGES = new WeakHashMap<>();
+    private static final Set<View> WATCHING = Collections.newSetFromMap(new WeakHashMap<>());
 
     private PlayerQueueHook() {
     }
@@ -40,7 +46,15 @@ public final class PlayerQueueHook {
         }
         View decor = activity.getWindow().getDecorView();
         SmartShuffleRecommendationHook.watch(decor);
-        decor.post(() -> HookGuard.safe("SmartShuffleUi", () -> bindShuffle(activity)));
+        Runnable bindControls = () -> HookGuard.safe("PlayerQueueHook", () -> {
+            bindShuffle(activity);
+            bindRepeat(activity);
+            QueueDragHook.install(decor);
+        });
+        if (WATCHING.add(decor)) {
+            decor.getViewTreeObserver().addOnGlobalLayoutListener(bindControls::run);
+        }
+        decor.post(bindControls);
         HookGuard.safe("PlayerQueueHook", () -> {
             if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_QUEUE_TAP)) {
                 return;
@@ -66,9 +80,6 @@ public final class PlayerQueueHook {
     }
 
     private static void bindShuffle(Activity activity) {
-        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE)) {
-            return;
-        }
         View control = activity.findViewById(SHUFFLE_CONTROL_ID);
         if (!(control instanceof ImageView)) {
             return;
@@ -83,10 +94,6 @@ public final class PlayerQueueHook {
                     oldLeft, oldTop, oldRight, oldBottom) ->
                     HookGuard.safe("SmartShuffleUi", () -> updateShuffle(view, modeBadge)));
             control.setOnClickListener(v -> HookGuard.safe("SmartShuffleUi", () -> {
-                if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE)) {
-                    PlayerIntents.l();
-                    return;
-                }
                 cycleMode();
                 updateShuffle(control, modeBadge);
             }));
@@ -94,18 +101,22 @@ public final class PlayerQueueHook {
         updateShuffle(control, badge);
     }
 
-    static void cycleMode() {
+    private static void cycleMode() {
         SmartShuffleController controller = SmartShuffleController.get();
         SmartShuffleController.Mode mode = controller.mode();
         SmartShuffleController.Mode next = mode == SmartShuffleController.Mode.ORDERED
                 ? SmartShuffleController.Mode.SHUFFLE
                 : mode == SmartShuffleController.Mode.SHUFFLE
                 ? SmartShuffleController.Mode.SMART : SmartShuffleController.Mode.ORDERED;
-        AndroidUtils.sendToast(controller.selectMode(next)
-                ? next.label : "Не удалось переключить режим");
+        boolean smartEnabled = FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE);
+        boolean changed = smartEnabled ? controller.selectMode(next)
+                : SmartShuffleQueueBridge.setShuffled(mode == SmartShuffleController.Mode.ORDERED);
+        if (!changed) {
+            AndroidUtils.sendToast("Не удалось переключить режим");
+        }
     }
 
-    static void updateShuffle(View control, Drawable badge) {
+    private static void updateShuffle(View control, Drawable badge) {
         SmartShuffleController.Mode mode = SmartShuffleController.get().mode();
         int size = AndroidUtils.dp2px(13);
         int end = control.getWidth() - AndroidUtils.dp2px(3);
@@ -115,11 +126,43 @@ public final class PlayerQueueHook {
         } else {
             control.getOverlay().remove(badge);
         }
-        control.setContentDescription("Режим воспроизведения: " + mode.label);
-        TooltipCompat.setTooltipText(control, mode.label);
+        renderMode((ImageView) control, "Режим воспроизведения: " + mode.label,
+                mode != SmartShuffleController.Mode.ORDERED);
     }
 
-    static final class ShuffleBadge extends Drawable {
+    private static void bindRepeat(Activity activity) {
+        View view = activity.findViewById(REPEAT_CONTROL_ID);
+        if (!(view instanceof ImageView)) {
+            return;
+        }
+        ImageView control = (ImageView) view;
+        control.setOnClickListener(v -> HookGuard.safe("PlayerQueueHook", () -> {
+            SmartShuffleQueueBridge.cycleLoopMode();
+            updateRepeat(control);
+        }));
+        updateRepeat(control);
+    }
+
+    private static void updateRepeat(ImageView control) {
+        LoopMode mode = SmartShuffleQueueBridge.loopMode();
+        String label = mode == LoopMode.TRACK ? "Повтор трека"
+                : mode == LoopMode.LIST ? "Повтор очереди" : "Повтор выключен";
+        renderMode(control, label, mode != LoopMode.NONE);
+    }
+
+    private static void renderMode(ImageView control, String label, boolean enabled) {
+        if (!label.contentEquals(control.getContentDescription() == null ? "" : control.getContentDescription())) {
+            control.setContentDescription(label);
+            TooltipCompat.setTooltipText(control, label);
+        }
+        int color = enabled ? ThemesUtils.getAccentColor() : ThemesUtils.getSTextAttr();
+        ColorStateList tint = control.getImageTintList();
+        if (tint == null || tint.getDefaultColor() != color) {
+            control.setImageTintList(ColorStateList.valueOf(color));
+        }
+    }
+
+    private static final class ShuffleBadge extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         @Override

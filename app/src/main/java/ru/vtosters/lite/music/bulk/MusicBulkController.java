@@ -6,13 +6,11 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 
 import androidx.appcompat.app.AlertDialog;
-import androidx.appcompat.widget.Toolbar;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.vk.api.audio.AudioGetPlaylists;
@@ -22,6 +20,8 @@ import com.vk.core.dialogs.alert.VkAlertDialog;
 import com.vk.dto.music.MusicTrack;
 import com.vk.dto.music.Playlist;
 import com.vk.dto.music.UserPlaylists;
+import com.vk.music.playlist.modern.MusicPlaylistFragment;
+import com.vk.music.playlist.modern.adapters.MusicPlaylistScreenAdapter;
 import com.vtosters.lite.R;
 
 import java.util.ArrayList;
@@ -49,8 +49,9 @@ import ru.vtosters.lite.utils.AndroidUtils;
 public final class MusicBulkController {
 
     private static final String TAG = "MusicBulk";
-    private static final int PLAYLIST_SELECT_ACTION_ID = View.generateViewId();
+    public static final int PLAYLIST_SELECT_ACTION_ID = View.generateViewId();
 
+    private static final Set<RecyclerView> PLAYLISTS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<RecyclerView> INSTALLED =
             Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<View> LISTENING =
@@ -65,8 +66,7 @@ public final class MusicBulkController {
     }
 
     public static void onActivityResumed(Activity activity) {
-        if (activity == null || (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)
-                && !FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE))) {
+        if (activity == null) {
             return;
         }
         View decor = activity.getWindow().getDecorView();
@@ -116,7 +116,7 @@ public final class MusicBulkController {
 
     private static void install(RecyclerView recyclerView) {
         if (recyclerView.getId() == R.id.music_playlist_content_list && recyclerView.isShown()) {
-            HookGuard.safe(TAG, () -> installPlaylistSelectionAction(recyclerView));
+            HookGuard.safe(TAG, () -> bindPlaylist(recyclerView));
         }
         if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)) {
             return;
@@ -139,45 +139,52 @@ public final class MusicBulkController {
         }
     }
 
-    private static void installPlaylistSelectionAction(RecyclerView recyclerView) {
-        for (android.view.ViewParent parent = recyclerView.getParent();
-             parent instanceof View; parent = parent.getParent()) {
-            View toolbarView = ((View) parent).findViewById(R.id.toolbar);
-            if (!(toolbarView instanceof Toolbar)) {
-                continue;
-            }
-            Toolbar toolbar = (Toolbar) toolbarView;
-            if (toolbar.getMenu().findItem(R.id.playlist_menu) == null) {
-                continue;
-            }
-            PlaylistSmartShuffle.install(toolbar, recyclerView);
-
-            MenuItem action = toolbar.getMenu().findItem(PLAYLIST_SELECT_ACTION_ID);
-            boolean enabled = FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK);
-            if (action != null) {
-                if (action.isVisible() != enabled) {
-                    action.setVisible(enabled);
-                }
-                return;
-            }
-            if (!enabled) {
-                return;
-            }
-
-            // TEMP-UI(MU-02): явный вход в выбор треков плейлиста. Удалить после редизайна.
-            action = toolbar.getMenu().add(0, PLAYLIST_SELECT_ACTION_ID, 0, "Выбрать треки");
-            action.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-            action.setOnMenuItemClickListener(item -> HookGuard.safe(TAG, true, () -> {
-                Activity activity = findActivity(recyclerView.getContext());
-                if (activity != null && recyclerView.isShown()
-                        && FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)
-                        && !openSelection(activity, recyclerView, RecyclerView.NO_POSITION)) {
-                    AndroidUtils.sendToast("Нет доступных треков для выбора");
-                }
-                return true;
-            }));
+    private static void bindPlaylist(RecyclerView list) {
+        MusicPlaylistScreenAdapter adapter = PlaylistTrackActions.adapter(list);
+        MusicPlaylistFragment fragment = PlaylistTrackActions.fragment(adapter);
+        if (fragment == null) {
             return;
         }
+        PLAYLISTS.add(list);
+        PlaylistSmartShuffle.bind(list, adapter, PlaylistTrackActions.playlist(fragment));
+        if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_PLAYLIST_REMOVE_ITEM)) {
+            for (int i = 0; i < list.getChildCount(); i++) {
+                PlaylistTrackActions.bindRow(list, list.getChildAt(i), fragment);
+            }
+        }
+    }
+
+    public static boolean canSelectFromMenu(Playlist playlist) {
+        return selectionList(playlist) != null;
+    }
+
+    public static boolean selectFromMenu(Playlist playlist) {
+        RecyclerView list = selectionList(playlist);
+        if (list == null) {
+            return false;
+        }
+        list.post(() -> HookGuard.safe(TAG, () -> {
+            Activity activity = findActivity(list.getContext());
+            if (activity != null && list.isShown() && !openSelection(activity, list, RecyclerView.NO_POSITION)) {
+                AndroidUtils.sendToast("Нет доступных треков для выбора");
+            }
+        }));
+        return true;
+    }
+
+    private static RecyclerView selectionList(Playlist playlist) {
+        if (playlist == null || !FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)) {
+            return null;
+        }
+        for (RecyclerView list : PLAYLISTS) {
+            if (list.isAttachedToWindow() && list.isShown()) {
+                Playlist visible = PlaylistTrackActions.playlist(PlaylistTrackActions.fragment(list));
+                if (visible != null && playlist.v1().equals(visible.v1())) {
+                    return list;
+                }
+            }
+        }
+        return null;
     }
 
     private static void installRow(RecyclerView recyclerView, View row) {
@@ -254,8 +261,13 @@ public final class MusicBulkController {
     }
 
     private static boolean openSelection(Activity activity, RecyclerView recyclerView, int position) {
+        MusicPlaylistFragment fragment = PlaylistTrackActions.fragment(recyclerView);
+        Playlist playlist = PlaylistTrackActions.playlist(fragment);
         return PlaylistTrackSelection.start(activity, recyclerView, position,
-                tracks -> HookGuard.safe(TAG, () -> showActions(activity, tracks)));
+                tracks -> HookGuard.safe(TAG, () -> showActions(activity, tracks)),
+                PlaylistTrackActions.canRemove(playlist)
+                        ? (tracks, accepted) -> PlaylistTrackActions.confirm(fragment, playlist, tracks, accepted)
+                        : null);
     }
 
     private static void showActions(Activity activity, List<MusicTrack> tracks) {
@@ -377,9 +389,14 @@ public final class MusicBulkController {
 
     private static void runJob(Activity activity, List<MusicTrack> tracks,
                                MusicBulkService.Action action, String playlistId) {
+        runJob(activity, tracks, action, playlistId, null);
+    }
+
+    static boolean runJob(Activity activity, List<MusicTrack> tracks,
+                          MusicBulkService.Action action, String playlistId, Runnable refresh) {
         if (MusicBulkService.isRunning()) {
             AndroidUtils.sendToast("Массовая операция уже выполняется");
-            return;
+            return false;
         }
 
         AlertDialog progress = new VkAlertDialog.Builder(activity)
@@ -400,6 +417,9 @@ public final class MusicBulkController {
                     @Override
                     public void onFinished(int ok, int failed, boolean canceled, boolean captcha) {
                         progress.dismiss();
+                        if (refresh != null) {
+                            HookGuard.safe(TAG, refresh);
+                        }
                         if (captcha) {
                             AndroidUtils.sendToast(
                                     "VK ограничил операцию (captcha). Остановлено: " + ok + " из " + tracks.size());
@@ -417,6 +437,7 @@ public final class MusicBulkController {
             progress.dismiss();
             AndroidUtils.sendToast("Не удалось запустить операцию");
         }
+        return started;
     }
 
     private static String titleFor(MusicBulkService.Action action) {
@@ -425,6 +446,8 @@ public final class MusicBulkController {
                 return "Добавление в плейлист";
             case REMOVE_FROM_MY_MUSIC:
                 return "Удаление из моей музыки";
+            case REMOVE_FROM_PLAYLIST:
+                return "Удаление из плейлиста";
             case DOWNLOAD:
                 return "Скачивание";
             case CACHE:

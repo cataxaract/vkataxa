@@ -15,6 +15,7 @@ import androidx.core.view.ViewCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.vk.dto.music.MusicTrack;
+import com.vtosters.lite.R;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 import ru.vtosters.hooks.other.ThemesUtils;
 import ru.vtosters.lite.core.guard.HookGuard;
@@ -34,6 +36,7 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
     private static final Set<RecyclerView> ACTIVE = Collections.newSetFromMap(new WeakHashMap<>());
     private final RecyclerView list;
     private final Consumer<List<MusicTrack>> onContinue;
+    private final BiConsumer<List<MusicTrack>, Runnable> onRemove;
     private final Map<String, MusicTrack> selected = new LinkedHashMap<>();
     private final Map<View, Integer> accessibilityActions = new LinkedHashMap<>();
     private final Paint indicator = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -43,6 +46,7 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
     private final int foreground = ThemesUtils.getTextAttr();
     private ActionMode mode;
     private MenuItem continueItem;
+    private MenuItem removeItem;
 
     private final RecyclerView.ItemDecoration overlay = new RecyclerView.ItemDecoration() {
         @Override
@@ -74,9 +78,11 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
 
     private final RecyclerView.SimpleOnItemTouchListener taps;
 
-    private PlaylistTrackSelection(RecyclerView list, Consumer<List<MusicTrack>> onContinue) {
+    private PlaylistTrackSelection(RecyclerView list, Consumer<List<MusicTrack>> onContinue,
+                                   BiConsumer<List<MusicTrack>, Runnable> onRemove) {
         this.list = list;
         this.onContinue = onContinue;
+        this.onRemove = onRemove;
         GestureDetector gesture = new GestureDetector(list.getContext(),
                 new GestureDetector.SimpleOnGestureListener() {
                     @Override
@@ -85,6 +91,7 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
                         return row != null && HookGuard.safe(TAG, false, () -> toggle(row));
                     }
                 });
+        gesture.setOnDoubleTapListener(null);
         taps = new RecyclerView.SimpleOnItemTouchListener() {
             @Override
             public boolean onInterceptTouchEvent(RecyclerView recyclerView, MotionEvent event) {
@@ -94,14 +101,15 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
     }
 
     static boolean start(Activity activity, RecyclerView list, int position,
-                         Consumer<List<MusicTrack>> onContinue) {
+                         Consumer<List<MusicTrack>> onContinue,
+                         BiConsumer<List<MusicTrack>, Runnable> onRemove) {
         if (ACTIVE.contains(list)) {
             return true;
         }
         if (MusicTrackResolver.tracks(list).isEmpty()) {
             return false;
         }
-        PlaylistTrackSelection selection = new PlaylistTrackSelection(list, onContinue);
+        PlaylistTrackSelection selection = new PlaylistTrackSelection(list, onContinue, onRemove);
         MusicTrack first = MusicTrackResolver.trackAt(list, position);
         if (valid(first)) {
             selection.selected.put(first.y1(), first);
@@ -113,15 +121,22 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
     public boolean onCreateActionMode(ActionMode actionMode, Menu menu) {
         mode = actionMode;
         ACTIVE.add(list);
-        continueItem = menu.add("Далее");
-        continueItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-        continueItem.setOnMenuItemClickListener(item -> HookGuard.safe(TAG, true, () -> {
-            List<MusicTrack> tracks = new ArrayList<>();
-            for (MusicTrack track : MusicTrackResolver.tracks(list)) {
-                if (selected.containsKey(track.y1())) {
-                    tracks.add(track);
+        if (onRemove != null) {
+            removeItem = menu.add(R.string.music_remove_from_playlist).setIcon(R.drawable.ic_delete_24);
+            removeItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+            removeItem.setOnMenuItemClickListener(item -> HookGuard.safe(TAG, true, () -> {
+                List<MusicTrack> tracks = selectedTracks();
+                if (!tracks.isEmpty()) {
+                    onRemove.accept(tracks, actionMode::finish);
                 }
-            }
+                return true;
+            }));
+        }
+        continueItem = menu.add("Действия");
+        continueItem.setShowAsAction(onRemove == null ? MenuItem.SHOW_AS_ACTION_IF_ROOM
+                : MenuItem.SHOW_AS_ACTION_NEVER);
+        continueItem.setOnMenuItemClickListener(item -> HookGuard.safe(TAG, true, () -> {
+            List<MusicTrack> tracks = selectedTracks();
             if (!tracks.isEmpty()) {
                 actionMode.finish();
                 onContinue.accept(tracks);
@@ -141,6 +156,16 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
         list.addOnAttachStateChangeListener(this);
         update();
         return true;
+    }
+
+    private List<MusicTrack> selectedTracks() {
+        List<MusicTrack> tracks = new ArrayList<>();
+        for (MusicTrack track : MusicTrackResolver.tracks(list)) {
+            if (selected.containsKey(track.y1())) {
+                tracks.add(track);
+            }
+        }
+        return tracks;
     }
 
     @Override
@@ -178,8 +203,11 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
     }
 
     private void update() {
-        mode.setTitle("Выбрано: " + selected.size());
+        mode.setTitle(selected.isEmpty() ? "Выберите треки" : "Выбрано: " + selected.size());
         continueItem.setEnabled(!selected.isEmpty());
+        if (removeItem != null) {
+            removeItem.setEnabled(!selected.isEmpty());
+        }
         for (int i = 0; i < list.getChildCount(); i++) {
             bindAccessibility(list.getChildAt(i));
         }
