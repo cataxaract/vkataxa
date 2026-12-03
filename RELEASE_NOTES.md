@@ -1,3 +1,41 @@
+## v1.1.7
+
+### Added
+- Manual VK captcha (BUG-16): error 14 opens a dialog with the captcha image and code field; `validation_url`/placeholder falls back to the browser, the answer is sent as a single `captcha_sid`/`captcha_key` retry, and the paused job/offset survives a restart. No OCR, anti-captcha services or automatic retry loops.
+- CSV import target selection: after parsing, choose "My Music", an existing playlist or a new playlist (name prefilled); tracks already in the target are skipped, duplicate CSV rows are not added twice, and a user-selected playlist is never deleted with the CSV link ("Clear link" only).
+- Stable CSV IDs and large-file support (IMP-4): `Track URI`/Spotify ID, then ISRC, then a metadata hash; `CsvSnapshot` stores SHA-256, row order/count, warnings and partial status; the streaming parser handles BOM, quoted/multiline fields, duplicates, local tracks and episodes; partial/malformed files never trigger mirror deletion.
+- Hourly add-budget control (BUG-27/BUG-43): the import screen offers 60/120/300/600 adds per hour; changing it applies to a paused job without waiting for the window, and the tail of the window is used instead of dropping a whole 10-track chunk.
+- Music queue/UI updates: drag to reorder upcoming tracks, repeat/loop control, smart-shuffle/repeat indicators, updated compact mini-player controls, playlist track removal from the row menu and selection panel behind `music_playlist_remove_item` (off by default).
+
+### Changed
+- Error 6 is treated as flood-like together with error 9: exponential backoff, and `nextAllowedAt` is persisted so a restart does not reset the wait.
+- CSV sync mappings now use stable source IDs; old `csv:<index>:<title>` mappings are migrated by an unambiguous title, while import progress keeps the existing metadata item keys so paused jobs still resume.
+- CSV import is add-only when a target is chosen; the legacy CSV row "Sync" still uses mirror logic, but a partial CSV is downgraded to add-only.
+- The hourly budget default remains 60; the chosen value is stored in preferences and survives restarts.
+
+### Fixed
+- BUG-16: captcha no longer remains an honest pause without a way to enter the code; error 14 still stops the queue and keeps progress.
+- BUG-27/BUG-43: budget changes apply immediately; the remaining quota is consumed by a smaller final chunk.
+- CSV import no longer creates a duplicate playlist when the user selects an existing target; duplicates already in that playlist or repeated in the file are skipped.
+- CSV files larger than 5 MB no longer fail immediately: the parser streams and stops with a partial result at 32 MB/20,000 tracks.
+- Partial/malformed CSV (unclosed quote, truncation, invalid rows) no longer removes VK tracks during sync.
+- CSV parser no longer depends on row indexes, so inserting/reordering rows preserves source IDs.
+
+### Verified
+- `compileDevJavaWithJavac` and `buildVTLDev` succeed; APK is signed and installed over the previous build.
+- IMP-4 JVM harness 25/25 (Exportify fixture, reorder/insert, fallback, BOM/multiline, duplicates/local/episodes, partial, SHA-256, 20k limit, item key/legacy migration); real `Liked_Songs.csv` (755 rows) and its reversed copy produce the same stable ID set.
+- Device A001T (Android 16): CSV target/dedup (13 rows, one duplicate → 12 tracks; 13-row re-import into an existing playlist → +1), hourly budget 60→120 persists after force-stop, paused job resumed from 60 to 95/120 and stopped at the budget, reordered 14-row CSV → +1 track, no FATAL/SQLite/VerifyError.
+- Manual captcha UI was previously checked with a fake challenge (image/field/validation_url/empty code/late continuation); a real VK error 14 was not triggered in the final run.
+
+### Known limitations
+- Real VK captcha code submission and the 100-track acceptance are still pending; the final device run did not produce error 14.
+- Full 755-row import and real 100-track adds were not run; import tests used 12–14 row subsets.
+- The hourly budget was set to 120 for testing and left there; a paused job may still hit the window because earlier adds count toward the rolling hour. Raise to 300/600 or wait for the window.
+- Legacy CSV sync mappings are migrated only when the title is unambiguous; ambiguous/renamed rows can lose their old link (VK tracks are not deleted by an add-only import).
+- `CsvSnapshot` warnings/partial state and the budget/target controls are temporary minimal UI; the dedicated import screen and snapshot presentation remain for the UI pass.
+- Music queue/smart-shuffle/playlist-removal UI acceptance is partial; `music_playlist_remove_item` remains off by default.
+- APK metadata remains VK 5.56.1 (4839); the mod release is 1.1.7.
+
 ## v1.1.6
 
 ### Added
