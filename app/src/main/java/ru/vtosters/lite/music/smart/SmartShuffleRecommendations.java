@@ -62,7 +62,7 @@ public final class SmartShuffleRecommendations {
                 if (RateLimiter.isCaptcha(code)) {
                     throw new RateLimiter.CaptchaRequiredException();
                 }
-                if (RateLimiter.isFloodControl(code)) {
+                if (RateLimiter.isFloodLike(code)) {
                     limiter.onFloodControl();
                 }
             }

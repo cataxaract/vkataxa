@@ -20,6 +20,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
+import ru.vtosters.lite.core.net.CaptchaChallenge;
+
 /**
  * MU-10: persistent import journal. Matching results, target playlist and added VK ids are stored
  * per import key so captcha/restart does not lose found tracks.
@@ -27,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong;
 final class ImportProgressDb extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "music_import.db";
-    private static final int DB_VERSION = 6;
+    private static final int DB_VERSION = 7;
     private static final int CURRENT_ITEM_KEY_VERSION = 1;
     private static final long ACTIVE_STALE_MS = 5L * 60 * 1000;
     private static final long BUDGET_RETENTION_MS = 24L * 60 * 60 * 1000;
@@ -62,10 +64,11 @@ final class ImportProgressDb extends SQLiteOpenHelper {
         final String label;
         final String source;
         final String selection;
+        final String captcha;
 
         PausedJob(String key, String status, int ownerId, int playlistId,
                   int total, int added, int matched, int miss, String label, String source,
-                  String selection) {
+                  String selection, String captcha) {
             this.key = key;
             this.status = status;
             this.ownerId = ownerId;
@@ -77,6 +80,11 @@ final class ImportProgressDb extends SQLiteOpenHelper {
             this.label = label == null ? "" : label;
             this.source = source == null ? "" : source;
             this.selection = selection == null ? "" : selection;
+            this.captcha = captcha == null ? "" : captcha;
+        }
+
+        CaptchaChallenge captchaChallenge() {
+            return CaptchaChallenge.fromJson(captcha);
         }
 
         /** BUG-51: ids of the tracks the user originally chose for this local import. */
@@ -134,6 +142,7 @@ final class ImportProgressDb extends SQLiteOpenHelper {
                 + "label TEXT NOT NULL DEFAULT '',"
                 + "source TEXT NOT NULL DEFAULT '',"
                 + "selection TEXT NOT NULL DEFAULT '',"
+                + "captcha TEXT NOT NULL DEFAULT '',"
                 + "PRIMARY KEY(account, key))");
         createItems(db);
         createBudget(db);
@@ -172,6 +181,10 @@ final class ImportProgressDb extends SQLiteOpenHelper {
         if (oldVersion < 6) {
             // BUG-51: keep the local selection so resume does not import the whole scanned folder.
             db.execSQL("ALTER TABLE " + TABLE_JOBS + " ADD COLUMN selection TEXT NOT NULL DEFAULT ''");
+        }
+        if (oldVersion < 7) {
+            // BUG-16: keep the typed captcha challenge with the paused job so it survives restart.
+            db.execSQL("ALTER TABLE " + TABLE_JOBS + " ADD COLUMN captcha TEXT NOT NULL DEFAULT ''");
         }
     }
 
@@ -233,6 +246,7 @@ final class ImportProgressDb extends SQLiteOpenHelper {
         values.put("target_owner", ownerId);
         values.put("target_playlist", playlistId);
         values.put("status", status);
+        values.put("captcha", "");
         values.put("updated_at", now);
 
         SQLiteDatabase db = getWritableDatabase();
@@ -269,6 +283,20 @@ final class ImportProgressDb extends SQLiteOpenHelper {
         getWritableDatabase().update(
                 TABLE_JOBS, values, "account = ? AND key = ?",
                 new String[]{String.valueOf(account), key});
+    }
+
+    /** BUG-16: persist the typed challenge next to the paused job (survives app restart). */
+    synchronized void setCaptcha(int account, String key, CaptchaChallenge challenge) {
+        ContentValues values = new ContentValues();
+        values.put("captcha", challenge == null ? "" : challenge.toJson());
+        values.put("updated_at", System.currentTimeMillis());
+        getWritableDatabase().update(
+                TABLE_JOBS, values, "account = ? AND key = ?",
+                new String[]{String.valueOf(account), key});
+    }
+
+    synchronized void clearCaptcha(int account, String key) {
+        setCaptcha(account, key, null);
     }
 
     void setLabel(int account, String key, String label) {
@@ -512,7 +540,8 @@ final class ImportProgressDb extends SQLiteOpenHelper {
         // BUG-20: a job left in matching/adding after force-stop has no updates; expose it as paused.
         try (Cursor cursor = getReadableDatabase().query(
                 TABLE_JOBS,
-                new String[]{"key", "status", "target_owner", "target_playlist", "label", "source", "selection"},
+                new String[]{"key", "status", "target_owner", "target_playlist", "label", "source",
+                        "selection", "captcha"},
                 "account = ? AND updated_at >= ? AND (status LIKE 'paused%'"
                         + " OR (status IN (?, ?) AND updated_at < ?))",
                 new String[]{String.valueOf(account), String.valueOf(cutoff),
@@ -531,7 +560,8 @@ final class ImportProgressDb extends SQLiteOpenHelper {
                         count(account, key, "miss"),
                         cursor.getString(4),
                         cursor.getString(5),
-                        cursor.getString(6)
+                        cursor.getString(6),
+                        cursor.getString(7)
                 ));
             }
         }
@@ -576,6 +606,22 @@ final class ImportProgressDb extends SQLiteOpenHelper {
      * BUG-27: reserve add quota in SQLite before the request and refund the group on error.
      * Rows left by a killed process stay counted, which is conservative (never more than the limit).
      */
+    /** BUG-43: how many adds still fit into the current hourly window. */
+    synchronized int budgetRemaining(int account, int limit, long windowMs) {
+        long now = System.currentTimeMillis();
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete(TABLE_BUDGET, "added_at < ?",
+                    new String[]{String.valueOf(now - BUDGET_RETENTION_MS)});
+            int used = budgetCountLocked(db, account, now - windowMs);
+            db.setTransactionSuccessful();
+            return Math.max(0, limit - used);
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     synchronized long budgetReserve(int account, int count, int limit, long windowMs)
             throws ImportBudgetExceededException {
         if (count <= 0) {

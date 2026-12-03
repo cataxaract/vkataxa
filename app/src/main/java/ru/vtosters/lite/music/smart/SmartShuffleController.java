@@ -298,7 +298,7 @@ public final class SmartShuffleController extends PlayerListener.a {
                 main.post(() -> onFailure(requestGeneration, true, error));
             } catch (VKApiExecutionException error) {
                 boolean stop = RateLimiter.isCaptcha(error.d())
-                        || RateLimiter.isFloodControl(error.d());
+                        || RateLimiter.isFloodLike(error.d());
                 main.post(() -> onFailure(requestGeneration, stop, error));
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();

@@ -270,7 +270,7 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
     private static String loadError(Exception error) {
         if (error instanceof VKApiExecutionException) {
             int code = ((VKApiExecutionException) error).d();
-            if (RateLimiter.isFloodControl(code)) {
+            if (RateLimiter.isFloodLike(code)) {
                 return sectionStatus(MusicDedupe.Status.FLOOD);
             }
             if (RateLimiter.isCaptcha(code)) {

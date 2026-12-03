@@ -30,6 +30,8 @@ public final class SpotifySyncStore {
         public int vkOwnerId;
         public int vkPlaylistId;
         public long lastSync;
+        /** True only when the app created this playlist for the import; user playlists stay safe. */
+        public boolean created;
         public Map<String, String> tracks = new LinkedHashMap<>();
 
         public boolean valid() {
@@ -129,6 +131,7 @@ public final class SpotifySyncStore {
                 entry.vkOwnerId = item.optInt("vk_owner_id", 0);
                 entry.vkPlaylistId = item.optInt("vk_playlist_id", 0);
                 entry.lastSync = item.optLong("last_sync", 0L);
+                entry.created = item.optBoolean("created", false);
 
                 JSONObject tracks = item.optJSONObject("tracks");
                 if (tracks != null) {
@@ -160,6 +163,7 @@ public final class SpotifySyncStore {
                 item.put("vk_owner_id", entry.vkOwnerId);
                 item.put("vk_playlist_id", entry.vkPlaylistId);
                 item.put("last_sync", entry.lastSync);
+                item.put("created", entry.created);
 
                 JSONObject tracks = new JSONObject();
                 for (Map.Entry<String, String> track : entry.tracks.entrySet()) {

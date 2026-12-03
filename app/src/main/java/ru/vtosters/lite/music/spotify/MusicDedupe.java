@@ -142,7 +142,7 @@ public final class MusicDedupe {
                     addNotScanned(refs, i + 1, sections);
                     break;
                 }
-                if (RateLimiter.isFloodControl(code)) {
+                if (RateLimiter.isFloodLike(code)) {
                     stopReason = "VK flood control (error 9): проверка остановлена";
                     sections.add(failed(ref, Status.FLOOD, stopReason));
                     addNotScanned(refs, i + 1, sections);

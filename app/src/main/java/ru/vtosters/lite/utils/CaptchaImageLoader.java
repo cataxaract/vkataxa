@@ -45,7 +45,7 @@ public final class CaptchaImageLoader {
         return placeholder;
     }
 
-    private static boolean isPlaceholder(byte[] bytes) {
+    public static boolean isPlaceholder(byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
             return false;
         }
@@ -63,6 +63,14 @@ public final class CaptchaImageLoader {
     }
 
     public static byte[] load(String url) {
+        return load(url, false);
+    }
+
+    public static byte[] loadForManualEntry(String url) {
+        return load(url, true);
+    }
+
+    private static byte[] load(String url, boolean skipPlaceholder) {
         if (url == null || url.trim().isEmpty()) {
             return null;
         }
@@ -73,7 +81,7 @@ public final class CaptchaImageLoader {
         for (String candidate : urls) {
             for (String agent : agents) {
                 byte[] bytes = fetch(candidate, agent);
-                if (isImage(bytes)) {
+                if (isImage(bytes) && (!skipPlaceholder || !isPlaceholder(bytes))) {
                     logImage(agent, bytes);
                     return bytes;
                 }
@@ -82,6 +90,9 @@ public final class CaptchaImageLoader {
 
         try {
             byte[] bytes = com.vk.core.network.Network.a(url);
+            if (skipPlaceholder && (!isImage(bytes) || isPlaceholder(bytes))) {
+                return null;
+            }
             if (isImage(bytes)) {
                 logImage("default", bytes);
             }
@@ -135,18 +146,20 @@ public final class CaptchaImageLoader {
 
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
+                Log.d(TAG, "captcha image HTTP " + status + " agent=" + shortAgent(userAgent));
                 return null;
             }
             String type = connection.getContentType();
             if (type != null && !type.startsWith("image/") && !type.startsWith("application/octet")) {
-                Log.d(TAG, "skip " + url + " type=" + type + " agent=" + shortAgent(userAgent));
+                Log.d(TAG, "captcha image content type=" + type + " agent=" + shortAgent(userAgent));
                 return null;
             }
             try (InputStream input = connection.getInputStream()) {
                 return read(input);
             }
         } catch (Throwable error) {
-            Log.d(TAG, "failed " + url + " agent=" + shortAgent(userAgent) + ": " + error);
+            Log.d(TAG, "captcha image failed: " + error.getClass().getSimpleName()
+                    + " agent=" + shortAgent(userAgent));
             return null;
         } finally {
             if (connection != null) {

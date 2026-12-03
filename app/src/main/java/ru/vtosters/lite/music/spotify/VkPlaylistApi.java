@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import ru.vtosters.hooks.other.Preferences;
 import ru.vtosters.lite.core.log.VtLog;
+import ru.vtosters.lite.core.net.CaptchaChallenge;
 import ru.vtosters.lite.core.net.RateLimiter;
 import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
@@ -42,8 +43,45 @@ final class VkPlaylistApi {
     private static final long ADD_BUDGET_WINDOW_MS = 60 * 60 * 1000L;
     private static final String PREF_ADD_BUDGET = "music_import_budget_per_hour";
     private static final RateLimiter LIMITER = new RateLimiter(350L);
+    private static final Object CAPTCHA_LOCK = new Object();
+    private static CaptchaChallenge.Answer pendingCaptcha;
 
     private VkPlaylistApi() {
+    }
+
+    /**
+     * BUG-16: the activity sets one manual answer; the next request of the failed method gets
+     * captcha_sid/captcha_key exactly once. No automatic retries.
+     */
+    static void setPendingCaptcha(CaptchaChallenge.Answer answer) {
+        synchronized (CAPTCHA_LOCK) {
+            pendingCaptcha = answer;
+        }
+    }
+
+    static void clearPendingCaptcha() {
+        synchronized (CAPTCHA_LOCK) {
+            pendingCaptcha = null;
+        }
+    }
+
+    private static CaptchaChallenge.Answer takeCaptcha(String method) {
+        synchronized (CAPTCHA_LOCK) {
+            CaptchaChallenge.Answer answer = pendingCaptcha;
+            if (answer == null || !answer.matches(method)) {
+                return null;
+            }
+            pendingCaptcha = null;
+            return answer;
+        }
+    }
+
+    private static void applyCaptcha(VKRequest<?> request, String method) {
+        CaptchaChallenge.Answer answer = takeCaptcha(method);
+        if (answer != null) {
+            request.a("captcha_sid", answer.sid);
+            request.a("captcha_key", answer.key);
+        }
     }
 
     static int currentUserId() {
@@ -61,9 +99,9 @@ final class VkPlaylistApi {
         AtomicReference<Throwable> error = new AtomicReference<>();
 
         LIMITER.acquire();
-        new AudioGetPlaylists.b(account)
-                .a()
-                .a(new ApiCallback<UserPlaylists>() {
+        AudioGetPlaylists request = new AudioGetPlaylists.b(account).a();
+        applyCaptcha(request, "audio.getPlaylists");
+        request.a(new ApiCallback<UserPlaylists>() {
                     @Override
                     public void a(UserPlaylists value) {
                         result.set(value);
@@ -90,8 +128,9 @@ final class VkPlaylistApi {
         AtomicReference<Throwable> error = new AtomicReference<>();
 
         LIMITER.acquire();
-        new AudioSearch(query, false, false, 0, count, 0)
-                .a(new ApiCallback<List<MusicTrack>>() {
+        AudioSearch request = new AudioSearch(query, false, false, 0, count, 0);
+        applyCaptcha(request, "audio.search");
+        request.a(new ApiCallback<List<MusicTrack>>() {
                     @Override
                     public void a(List<MusicTrack> tracks) {
                         result.set(tracks);
@@ -125,12 +164,12 @@ final class VkPlaylistApi {
                 try {
                     results.add(search(query, count));
                 } catch (VKApiExecutionException error) {
-                    if (error.d() == 14 || error.d() == RateLimiter.ERROR_FLOOD_CONTROL) {
+                    if (RateLimiter.isCaptcha(error.d()) || RateLimiter.isFloodLike(error.d())) {
                         throw error;
                     }
                     results.add(new ArrayList<>());
                 } catch (Exception error) {
-                    if (isCaptchaFailure(error)) {
+                    if (isCaptchaFailure(error) || isFloodFailure(error)) {
                         throw error;
                     }
                     results.add(new ArrayList<>());
@@ -143,8 +182,23 @@ final class VkPlaylistApi {
     }
 
     private static boolean isCaptchaFailure(Throwable error) {
+        if (CaptchaChallenge.from(error) != null) {
+            return true;
+        }
         String message = error == null ? null : error.getMessage();
         return message != null && message.contains("Can't confirm validation");
+    }
+
+    private static boolean isFloodFailure(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof VKApiExecutionException
+                    && RateLimiter.isFloodLike(((VKApiExecutionException) current).d())) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private static List<List<MusicTrack>> executeSearch(List<String> queries, int count) throws Exception {
@@ -164,6 +218,7 @@ final class VkPlaylistApi {
             VKRequest<JSONObject> request = new VKRequest<>("execute");
             request.a("code", code.toString());
             LIMITER.acquire();
+            applyCaptcha(request, "execute");
             JSONObject root = request.a(ApiConfig.e);
             JSONArray responses = root == null ? null : root.optJSONArray("response");
             if (responses == null || responses.length() != queries.size()) {
@@ -201,7 +256,11 @@ final class VkPlaylistApi {
             return results;
         } catch (VKApiExecutionException error) {
             VtLog.w(TAG, "execute failed code=" + error.d());
-            if (error.d() == 14) {
+            if (RateLimiter.isCaptcha(error.d())) {
+                throw new RateLimiter.CaptchaRequiredException(CaptchaChallenge.from(error), error);
+            }
+            if (RateLimiter.isFloodLike(error.d())) {
+                LIMITER.onApiError(error.d());
                 throw error;
             }
             return null;
@@ -234,7 +293,9 @@ final class VkPlaylistApi {
         AtomicReference<Playlist> result = new AtomicReference<>();
         AtomicReference<Throwable> error = new AtomicReference<>();
 
-        builder.a().a(new ApiCallback<Playlist>() {
+        AudioSavePlaylist request = builder.a();
+        applyCaptcha(request, "audio.savePlaylist");
+        request.a(new ApiCallback<Playlist>() {
             @Override
             public void a(Playlist playlist) {
                 result.set(playlist);
@@ -293,8 +354,13 @@ final class VkPlaylistApi {
             List<MusicTrack> tracks,
             ChunkListener listener
     ) throws Exception {
-        for (int start = 0; start < tracks.size(); start += ADD_CHUNK) {
-            int end = Math.min(start + ADD_CHUNK, tracks.size());
+        for (int start = 0; start < tracks.size(); ) {
+            // BUG-43: consume the remaining hourly budget instead of dropping a full 10-track chunk.
+            int remaining = addBudgetRemaining();
+            if (remaining <= 0) {
+                throw new ImportBudgetExceededException(addBudgetPerHour());
+            }
+            int end = Math.min(start + Math.min(ADD_CHUNK, remaining), tracks.size());
             List<MusicTrack> chunk = new ArrayList<>(tracks.subList(start, end));
             long budgetGroup = reserveAddBudget(chunk.size());
             boolean added = false;
@@ -311,7 +377,9 @@ final class VkPlaylistApi {
                 CountDownLatch latch = new CountDownLatch(1);
                 AtomicReference<Throwable> error = new AtomicReference<>();
 
-                builder.a().a(new ApiCallback() {
+                AudioAddToPlaylist request = builder.a();
+                applyCaptcha(request, "audio.addToPlaylist");
+                request.a(new ApiCallback() {
                     @Override
                     public void a(Object o) {
                         latch.countDown();
@@ -339,6 +407,7 @@ final class VkPlaylistApi {
             if (listener != null) {
                 listener.onChunkAdded(chunk);
             }
+            start = end;
         }
     }
 
@@ -386,11 +455,12 @@ final class VkPlaylistApi {
             AtomicReference<Throwable> error = new AtomicReference<>();
 
             LIMITER.acquire();
-            new AudioGet(ownerId)
+            AudioGet request = new AudioGet(ownerId)
                     .d(playlistId)
                     .b(PAGE)
-                    .c(offset)
-                    .a(new ApiCallback<List<MusicTrack>>() {
+                    .c(offset);
+            applyCaptcha(request, "audio.get");
+            request.a(new ApiCallback<List<MusicTrack>>() {
                         @Override
                         public void a(List<MusicTrack> tracks) {
                             page.set(tracks);
@@ -447,10 +517,11 @@ final class VkPlaylistApi {
         AtomicReference<Throwable> error = new AtomicReference<>();
 
         LIMITER.acquire();
-        new AudioGet(account)
+        AudioGet request = new AudioGet(account)
                 .b(count)
-                .c(offset)
-                .a(new ApiCallback<List<MusicTrack>>() {
+                .c(offset);
+        applyCaptcha(request, "audio.get");
+        request.a(new ApiCallback<List<MusicTrack>>() {
                     @Override
                     public void a(List<MusicTrack> tracks) {
                         page.set(tracks);
@@ -480,8 +551,9 @@ final class VkPlaylistApi {
         boolean timedOut = false;
         try {
             LIMITER.acquire();
-            new AudioAdd(track, null)
-                    .a(new ApiCallback<Integer>() {
+            AudioAdd request = new AudioAdd(track, null);
+            applyCaptcha(request, "audio.add");
+            request.a(new ApiCallback<Integer>() {
                         @Override
                         public void a(Integer result) {
                             latch.countDown();
@@ -557,6 +629,33 @@ final class VkPlaylistApi {
         }
     }
 
+    static int getAddBudgetPerHour() {
+        return addBudgetPerHour();
+    }
+
+    static void setAddBudgetPerHour(int value) {
+        try {
+            Preferences.getPreferences().edit()
+                    .putInt(PREF_ADD_BUDGET, Math.max(10, Math.min(600, value)))
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static int addBudgetRemaining() {
+        Context context = AndroidUtils.getGlobalContext();
+        if (context == null) {
+            throw new IllegalStateException("add budget unavailable: no context");
+        }
+        try {
+            return ImportProgressDb.get(context).budgetRemaining(
+                    currentUserId(), addBudgetPerHour(), ADD_BUDGET_WINDOW_MS);
+        } catch (Throwable error) {
+            VtLog.w(TAG, "add budget unavailable", error);
+            throw new IllegalStateException("add budget unavailable", error);
+        }
+    }
+
     private static void ensureAccount(int account) throws AccountChangedException {
         if (currentUserId() != account) {
             throw new AccountChangedException();
@@ -582,7 +681,12 @@ final class VkPlaylistApi {
         Throwable throwable = error.get();
         if (throwable instanceof VKApiExecutionException) {
             VKApiExecutionException apiError = (VKApiExecutionException) throwable;
-            if (apiError.d() == RateLimiter.ERROR_FLOOD_CONTROL) {
+            if (RateLimiter.isCaptcha(apiError.d())
+                    || CaptchaChallenge.from(apiError) != null) {
+                throw new RateLimiter.CaptchaRequiredException(
+                        CaptchaChallenge.from(apiError), apiError);
+            }
+            if (RateLimiter.isFloodLike(apiError.d())) {
                 LIMITER.onApiError(apiError.d());
             }
             throw apiError;

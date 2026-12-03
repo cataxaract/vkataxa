@@ -8,6 +8,7 @@ import com.vk.dto.music.MusicTrack;
 import com.vk.dto.music.Playlist;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -18,6 +19,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 import ru.vtosters.lite.core.log.VtLog;
+import ru.vtosters.lite.core.net.CaptchaChallenge;
+import ru.vtosters.lite.core.net.RateLimiter;
 import ru.vtosters.lite.music.wave.TrackMatcher;
 import ru.vtosters.lite.utils.CaptchaImageLoader;
 import ru.vtosters.lite.utils.music.MusicTrackUtils;
@@ -109,8 +112,11 @@ public final class SpotifyImportService {
     }
 
     private static void endOperation(int account, String key, long operation) {
-        if (operation != 0) {
-            ACTIVE_OPERATIONS.remove(account + "|" + key, operation);
+        boolean ended = operation == 0
+                || ACTIVE_OPERATIONS.remove(account + "|" + key, operation);
+        if (ended) {
+            // BUG-16: a manual captcha answer is valid for exactly one request of one run.
+            VkPlaylistApi.clearPendingCaptcha();
         }
     }
 
@@ -143,6 +149,23 @@ public final class SpotifyImportService {
             Progress progress,
             Callback callback
     ) {
+        importTracks(context, key, playlistName, spotifyTracks, source, 0, 0, false,
+                progress, callback);
+    }
+
+    /** CSV/Spotify import into an explicit playlist; existing tracks are skipped. */
+    public static void importTracks(
+            Context context,
+            String key,
+            String playlistName,
+            List<SpotifyTrack> spotifyTracks,
+            String source,
+            int requestedOwner,
+            int requestedPlaylist,
+            boolean targetCreated,
+            Progress progress,
+            Callback callback
+    ) {
         int account = VkPlaylistApi.currentUserId();
         long operation = 0;
         CaptchaImageLoader.setAutoCancelPlaceholder(true);
@@ -166,7 +189,18 @@ public final class SpotifyImportService {
 
             final int targetOwner;
             final int targetPlaylist;
-            if (saved != null && saved.playlistId != 0) {
+            if (requestedPlaylist != 0) {
+                // The user picked a target: add only missing tracks, never duplicate the playlist.
+                targetOwner = requestedOwner != 0 ? requestedOwner : account;
+                targetPlaylist = requestedPlaylist;
+                if (saved != null && (saved.ownerId != targetOwner
+                        || saved.playlistId != targetPlaylist)) {
+                    // A paused job for another playlist must not make this target skip old adds.
+                    progressDb.clear(account, key);
+                }
+                result.created = targetCreated;
+                progressDb.saveTarget(account, key, targetOwner, targetPlaylist, "matching", source);
+            } else if (saved != null && saved.playlistId != 0) {
                 targetOwner = saved.ownerId;
                 targetPlaylist = saved.playlistId;
                 result.created = false;
@@ -200,47 +234,6 @@ public final class SpotifyImportService {
                 return;
             }
 
-            List<MusicTrack> vkTracks = toTracks(matches);
-            final Map<String, String> uidToItem = new HashMap<>();
-            for (Match match : matches) {
-                uidToItem.put(match.track.y1(), itemKey(match.spotify));
-            }
-            List<MusicTrack> toAdd = new ArrayList<>();
-            for (MusicTrack track : vkTracks) {
-                String uid = track.y1();
-                if (!alreadyAdded.contains(uid) && !targetUids.contains(uid)) {
-                    toAdd.add(track);
-                }
-            }
-
-            if (!isOperationCurrent(account, key, operation)) {
-                return;
-            }
-            if (!toAdd.isEmpty()) {
-                progressDb.setStatus(account, key, "adding");
-                for (MusicTrack track : toAdd) {
-                    String uid = track.y1();
-                    progressDb.saveIntent(account, key, uidToItem.getOrDefault(uid, uid), track);
-                }
-                try {
-                    VkPlaylistApi.addTracks(targetOwner, targetPlaylist, toAdd, chunk -> {
-                        for (MusicTrack track : chunk) {
-                            String uid = track.y1();
-                            progressDb.markAdded(account, key, uidToItem.getOrDefault(uid, uid), uid);
-                            targetUids.add(uid);
-                            addedNow.add(track);
-                        }
-                        progressDb.touch(account, key);
-                    });
-                } catch (Throwable addError) {
-                    reconcileAdds(account, targetOwner, targetPlaylist, progressDb, key, operation,
-                            toAdd, uidToItem);
-                    throw addError;
-                }
-            }
-            if (!isOperationCurrent(account, key, operation)) {
-                return;
-            }
 
             SpotifySyncStore.Entry entry = new SpotifySyncStore.Entry();
             entry.account = account;
@@ -249,6 +242,7 @@ public final class SpotifyImportService {
             entry.vkOwnerId = targetOwner;
             entry.vkPlaylistId = targetPlaylist;
             entry.lastSync = System.currentTimeMillis();
+            entry.created = result.created;
             for (Match match : matches) {
                 entry.tracks.put(match.spotify.id, match.track.y1());
             }
@@ -257,8 +251,8 @@ public final class SpotifyImportService {
 
             result.ownerId = targetOwner;
             result.playlistId = targetPlaylist;
-            result.added = addedNow.size() + toAdd.size();
-            result.skipped = vkTracks.size() - toAdd.size() - addedNow.size();
+            result.added = addedNow.size();
+            result.skipped = matches.size() - addedNow.size();
             callback.onDone(result);
         } catch (Throwable error) {
             logImportError("import", error);
@@ -345,8 +339,6 @@ public final class SpotifyImportService {
                     account, key, batch -> addMatchesImmediately(
                             account, targetOwner, targetPlaylist, progressDb, key, op,
                             batch, targetUids, alreadyAdded, addedNow));
-            addMatchesImmediately(account, targetOwner, targetPlaylist, progressDb, key, op,
-                    matches, targetUids, alreadyAdded, addedNow);
             if (!isOperationCurrent(account, key, operation)) {
                 return;
             }
@@ -389,7 +381,36 @@ public final class SpotifyImportService {
             Callback callback
     ) {
         int account = VkPlaylistApi.currentUserId();
-        String key = localJobKey(account, 0, source);
+        importToMyMusic(context, localJobKey(account, 0, source), "Локальная музыка",
+                localTracks, source, rememberSelection, true, progress, callback);
+    }
+
+    /** CSV to "My Music": same matching/dedup as local import, but with the CSV job key/label. */
+    public static void importCsvToMyMusic(
+            Context context,
+            String key,
+            String playlistName,
+            List<SpotifyTrack> tracks,
+            String source,
+            Progress progress,
+            Callback callback
+    ) {
+        importToMyMusic(context, key, playlistName, tracks, source, false, false,
+                progress, callback);
+    }
+
+    private static void importToMyMusic(
+            Context context,
+            String key,
+            String label,
+            List<SpotifyTrack> tracks,
+            String source,
+            boolean rememberSelection,
+            boolean migrateLocal,
+            Progress progress,
+            Callback callback
+    ) {
+        int account = VkPlaylistApi.currentUserId();
         long operation = 0;
         CaptchaImageLoader.setAutoCancelPlaceholder(true);
         try {
@@ -401,15 +422,22 @@ public final class SpotifyImportService {
             Result result = new Result();
             result.localImport = true;
             ImportProgressDb progressDb = ImportProgressDb.get(context);
-            migrateLocalKey(progressDb, account, account, 0, key);
+            if (migrateLocal) {
+                migrateLocalKey(progressDb, account, account, 0, key);
+            }
+            ImportProgressDb.Job saved = progressDb.get(account, key);
+            if (saved != null && saved.playlistId != 0) {
+                // The user switched this CSV from a playlist to "My Music"; old adds do not apply.
+                progressDb.clear(account, key);
+            }
             Set<String> alreadyAdded = progressDb.added(account, key);
             progressDb.saveTarget(account, key, account, 0, "adding", source);
-            progressDb.setLabel(account, key, "Локальная музыка");
+            progressDb.setLabel(account, key, label);
             if (rememberSelection) {
-                progressDb.setSelection(account, key, trackIds(localTracks));
+                progressDb.setSelection(account, key, trackIds(tracks));
             }
 
-            progress.onProgress(0, localTracks.size(), "Сверяем с «Моей музыкой»...");
+            progress.onProgress(0, tracks.size(), "Сверяем с «Моей музыкой»...");
             List<MusicTrack> myMusic = VkPlaylistApi.getMyMusic();
             progressDb.touch(account, key);
             Set<String> existing = new HashSet<>();
@@ -424,7 +452,7 @@ public final class SpotifyImportService {
 
             List<Match> matches = new ArrayList<>();
             List<SpotifyTrack> toSearch = new ArrayList<>();
-            for (SpotifyTrack local : localTracks) {
+            for (SpotifyTrack local : tracks) {
                 TrackMatcher.Result already = TrackMatcher.pickBest(
                         byTitle.get(TrackMatcher.normalize(local.title)),
                         local.artist,
@@ -442,10 +470,10 @@ public final class SpotifyImportService {
             List<MusicTrack> addedNow = new ArrayList<>();
             if (!toSearch.isEmpty()) {
                 Result searchResult = new Result();
-                matches.addAll(matchTracks(toSearch, progress, searchResult,
-                        progressDb, account, key, batch -> addLocalMatchesImmediately(
-                                account, progressDb, key, op, batch, targetUids,
-                                alreadyAdded, addedNow)));
+                matches.addAll(matchTracks(toSearch, progress, searchResult, progressDb,
+                        account, key, batch -> addLocalMatchesImmediately(
+                        account, progressDb, key, op, batch, targetUids,
+                        alreadyAdded, addedNow)));
                 result.notFound = searchResult.notFound;
                 result.notFoundTracks.addAll(searchResult.notFoundTracks);
             }
@@ -455,6 +483,9 @@ public final class SpotifyImportService {
                 uidToItem.put(match.track.y1(), itemKey(match.spotify));
             }
 
+            Set<String> queued = new HashSet<>(existing);
+            queued.addAll(alreadyAdded);
+            queued.addAll(targetUids);
             List<MusicTrack> toAdd = new ArrayList<>();
             for (Match match : matches) {
                 String uid = match.track.y1();
@@ -465,8 +496,10 @@ public final class SpotifyImportService {
                                 uidToItem.getOrDefault(uid, uid), uid);
                     }
                     result.skipped++;
-                } else {
+                } else if (queued.add(uid)) {
                     toAdd.add(match.track);
+                } else {
+                    result.skipped++;
                 }
             }
 
@@ -509,12 +542,16 @@ public final class SpotifyImportService {
                 return;
             }
             result.added = addedNow.size() + added;
-            Log.d(TAG, "local import: added=" + result.added + " skipped=" + result.skipped
+            Log.d(TAG, "my-music import: added=" + result.added + " skipped=" + result.skipped
                     + " failed=" + result.failed + " notFound=" + result.notFound);
+            if (!migrateLocal) {
+                // CSV moved to "My Music": a stale playlist mapping would point at the old target.
+                SpotifySyncStore.remove(context, key);
+            }
             progressDb.clear(account, key);
             callback.onDone(result);
         } catch (Throwable error) {
-            logImportError("local", error);
+            logImportError("my-music", error);
             if (operation == 0 || isOperationCurrent(account, key, operation)) {
                 markImportStatus(context, account, key, error);
                 callback.onError(error);
@@ -551,6 +588,7 @@ public final class SpotifyImportService {
                 throw new IllegalStateException("Account changed; restart sync");
             }
             operation = beginOperation(account, key);
+            final long op = operation;
             Result result = new Result();
             result.playlistName = playlistName;
             result.ownerId = existing.vkOwnerId;
@@ -562,27 +600,22 @@ public final class SpotifyImportService {
             progressDb.saveTarget(account, key, ownerId, playlistId, "matching", source);
             progressDb.setLabel(account, key, playlistName);
 
-            List<Match> matches = matchTracks(spotifyTracks, progress, result,
-                    progressDb, account, key);
+            List<MusicTrack> current = VkPlaylistApi.getPlaylistTracks(ownerId, playlistId);
+            Set<String> currentUids = new HashSet<>();
+            for (MusicTrack track : current) {
+                currentUids.add(track.y1());
+            }
+            List<MusicTrack> addedNow = new ArrayList<>();
+            List<Match> matches = matchTracks(spotifyTracks, progress, result, progressDb,
+                    account, key, batch -> addMatchesImmediately(
+                            account, ownerId, playlistId, progressDb, key, op, batch,
+                            currentUids, Collections.emptySet(), addedNow));
             List<MusicTrack> desired = toTracks(matches);
 
             Set<String> sourceIds = new HashSet<>();
             for (SpotifyTrack spotify : spotifyTracks) {
                 if (spotify != null && spotify.id != null && !spotify.id.isEmpty()) {
                     sourceIds.add(spotify.id);
-                }
-            }
-
-            List<MusicTrack> current = VkPlaylistApi.getPlaylistTracks(ownerId, playlistId);
-            Set<String> currentUids = new HashSet<>();
-            for (MusicTrack track : current) {
-                currentUids.add(track.y1());
-            }
-
-            List<MusicTrack> toAdd = new ArrayList<>();
-            for (MusicTrack track : desired) {
-                if (!currentUids.contains(track.y1())) {
-                    toAdd.add(track);
                 }
             }
 
@@ -598,6 +631,19 @@ public final class SpotifyImportService {
             for (Match match : matches) {
                 if (match.spotify != null && match.spotify.id != null && match.track != null) {
                     updatedMap.put(match.spotify.id, match.track.y1());
+                }
+            }
+            // IMP-4 migration: old CSV source ids were csv:<index>:<title>. Carry their VK uid
+            // to the new stable id by title so a one-time id change cannot trigger mirror removal.
+            Map<String, String> legacyCsv = legacyCsvValues(existing.tracks);
+            for (SpotifyTrack track : spotifyTracks) {
+                if (track == null || !track.csv || track.id == null || track.id.isEmpty()
+                        || updatedMap.containsKey(track.id)) {
+                    continue;
+                }
+                String uid = legacyCsv.get(track.title);
+                if (uid != null && !uid.isEmpty()) {
+                    updatedMap.put(track.id, uid);
                 }
             }
 
@@ -617,12 +663,6 @@ public final class SpotifyImportService {
             if (!isOperationCurrent(account, key, operation)) {
                 return;
             }
-            if (!toAdd.isEmpty()) {
-                VkPlaylistApi.addTracks(ownerId, playlistId, toAdd);
-            }
-            if (!isOperationCurrent(account, key, operation)) {
-                return;
-            }
             if (!toRemove.isEmpty()) {
                 VkPlaylistApi.removeTracks(ownerId, playlistId, toRemove);
             }
@@ -636,7 +676,7 @@ public final class SpotifyImportService {
             existing.tracks = updatedMap;
             SpotifySyncStore.put(context, existing);
 
-            result.added = toAdd.size();
+            result.added = addedNow.size();
             result.removed = toRemove.size();
             // A successful sync must not leave a stale "matching" job in paused().
             progressDb.clear(account, key);
@@ -663,26 +703,16 @@ public final class SpotifyImportService {
             Result result,
             ImportProgressDb progressDb,
             int account,
-            String key
-    ) throws Exception {
-        return matchTracks(spotifyTracks, progress, result, progressDb, account, key, null);
-    }
-
-    private static List<Match> matchTracks(
-            List<SpotifyTrack> spotifyTracks,
-            Progress progress,
-            Result result,
-            ImportProgressDb progressDb,
-            int account,
             String key,
             MatchSink sink
     ) throws Exception {
         int total = spotifyTracks.size();
         Match[] foundMatches = new Match[total];
         List<Integer> pending = new ArrayList<>();
+        Map<String, MusicTrack> savedMatches = progressDb.matched(account, key);
         Set<String> completed = progressDb.completed(
                 account, key, System.currentTimeMillis() - MISS_RETRY_TTL_MS);
-        Map<String, MusicTrack> savedMatches = progressDb.matched(account, key);
+        List<Match> savedBatch = new ArrayList<>(MATCH_BATCH);
 
         int done = 0;
         for (int index = 0; index < total; index++) {
@@ -690,6 +720,15 @@ public final class SpotifyImportService {
             String item = itemKey(spotify);
             if (completed.contains(item)) {
                 done++;
+                MusicTrack saved = savedMatches.get(item);
+                if (saved != null) {
+                    savedBatch.add(new Match(spotify, saved, 1.0));
+                    if (savedBatch.size() == MATCH_BATCH) {
+                        progress.onProgress(done, total, "Обрабатываем сохранённые совпадения…");
+                        sink.onMatches(savedBatch);
+                        savedBatch.clear();
+                    }
+                }
                 continue;
             }
             if (spotify.usable()) {
@@ -699,6 +738,10 @@ public final class SpotifyImportService {
                 done++;
                 progress.onProgress(done, total, "Пропуск: " + spotify.title);
             }
+        }
+        if (!savedBatch.isEmpty()) {
+            progress.onProgress(done, total, "Обрабатываем сохранённые совпадения…");
+            sink.onMatches(savedBatch);
         }
 
         for (int start = 0; start < pending.size(); start += MATCH_BATCH) {
@@ -726,6 +769,8 @@ public final class SpotifyImportService {
                 );
                 if (TrackMatcher.acceptable(best)) {
                     foundMatches[index] = new Match(spotify, best.track, best.score);
+                    // The title-only search can pause the job before the rest of the batch is found.
+                    progressDb.saveMatched(account, key, itemKey(spotify), best.track);
                 } else {
                     misses.add(index);
                 }
@@ -763,6 +808,7 @@ public final class SpotifyImportService {
                         );
                         if (TrackMatcher.acceptable(best)) {
                             foundMatches[index] = new Match(spotify, best.track, best.score);
+                            progressDb.saveMatched(account, key, itemKey(spotify), best.track);
                         }
                     }
                 }
@@ -774,7 +820,6 @@ public final class SpotifyImportService {
                 String item = itemKey(spotify);
                 done++;
                 if (match != null) {
-                    progressDb.saveMatched(account, key, item, match.track);
                     progress.onProgress(done, total, spotify.artist + " — " + spotify.title);
                 } else {
                     progressDb.saveMiss(account, key, item);
@@ -783,16 +828,14 @@ public final class SpotifyImportService {
             }
             progressDb.touch(account, key);
 
-            if (sink != null) {
-                List<Match> fresh = new ArrayList<>();
-                for (Integer index : chunk) {
-                    if (foundMatches[index] != null) {
-                        fresh.add(foundMatches[index]);
-                    }
+            List<Match> fresh = new ArrayList<>();
+            for (Integer index : chunk) {
+                if (foundMatches[index] != null) {
+                    fresh.add(foundMatches[index]);
                 }
-                if (!fresh.isEmpty()) {
-                    sink.onMatches(fresh);
-                }
+            }
+            if (!fresh.isEmpty()) {
+                sink.onMatches(fresh);
             }
         }
 
@@ -831,8 +874,14 @@ public final class SpotifyImportService {
     }
 
     private static boolean isCaptchaError(Throwable error) {
+        if (CaptchaChallenge.from(error) != null) {
+            return true;
+        }
         Throwable current = error;
         while (current != null) {
+            if (current instanceof RateLimiter.CaptchaRequiredException) {
+                return true;
+            }
             if (current instanceof VKApiExecutionException
                     && ((VKApiExecutionException) current).d() == 14) {
                 return true;
@@ -894,12 +943,47 @@ public final class SpotifyImportService {
         }
         boolean localOrCsv = track.local
                 || "local".equals(track.type)
+                || track.csv
                 || (track.id != null && track.id.startsWith("csv:"));
         if (!localOrCsv && track.id != null && !track.id.isEmpty()) {
             return "id:" + track.id;
         }
         return "meta:" + sha1(TrackMatcher.normalize(track.artist) + "|"
                 + TrackMatcher.normalize(track.title) + "|" + track.durationSeconds());
+    }
+
+    /** IMP-4: unambiguous legacy csv:<index>:<title> uid by title. */
+    private static Map<String, String> legacyCsvValues(Map<String, String> existing) {
+        Map<String, String> values = new HashMap<>();
+        if (existing == null || existing.isEmpty()) {
+            return values;
+        }
+        Set<String> ambiguous = new HashSet<>();
+        for (Map.Entry<String, String> entry : existing.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith("csv:")) {
+                continue;
+            }
+            int second = key.indexOf(':', 4);
+            if (second < 0) {
+                continue;
+            }
+            String title = key.substring(second + 1);
+            String value = entry.getValue();
+            if (title.isEmpty() || value == null) {
+                continue;
+            }
+            String previous = values.get(title);
+            if (previous == null) {
+                values.put(title, value);
+            } else if (!previous.equals(value)) {
+                ambiguous.add(title);
+            }
+        }
+        for (String title : ambiguous) {
+            values.remove(title);
+        }
+        return values;
     }
 
     private static String sha1(String value) {
@@ -925,7 +1009,14 @@ public final class SpotifyImportService {
                     ? "paused_captcha"
                     : isFloodError(error) ? "paused_flood"
                     : isBudgetError(error) ? "paused_budget" : "paused";
-            ImportProgressDb.get(context).setStatus(account, key, status);
+            ImportProgressDb progressDb = ImportProgressDb.get(context);
+            progressDb.setStatus(account, key, status);
+            CaptchaChallenge challenge = CaptchaChallenge.from(error);
+            if (challenge != null) {
+                progressDb.setCaptcha(account, key, challenge);
+            } else {
+                progressDb.clearCaptcha(account, key);
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -934,7 +1025,7 @@ public final class SpotifyImportService {
         Throwable current = error;
         while (current != null) {
             if (current instanceof VKApiExecutionException
-                    && ((VKApiExecutionException) current).d() == 9) {
+                    && RateLimiter.isFloodLike(((VKApiExecutionException) current).d())) {
                 return true;
             }
             current = current.getCause();
@@ -977,12 +1068,17 @@ public final class SpotifyImportService {
         if (!isOperationCurrent(account, key, operation)) {
             return;
         }
+        Set<String> seen = new HashSet<>(targetUids);
+        seen.addAll(alreadyAdded);
         for (Match match : matches) {
             if (!isOperationCurrent(account, key, operation)) {
                 return;
             }
             String uid = match.track.y1();
             if (targetUids.contains(uid) || alreadyAdded.contains(uid)) {
+                continue;
+            }
+            if (!seen.add(uid)) {
                 continue;
             }
             String item = itemKey(match.spotify);
@@ -1016,6 +1112,8 @@ public final class SpotifyImportService {
             return;
         }
         Map<String, String> uidToItem = new HashMap<>();
+        Set<String> seen = new HashSet<>(targetUids);
+        seen.addAll(alreadyAdded);
         List<MusicTrack> toAdd = new ArrayList<>();
         for (Match match : matches) {
             String uid = match.track.y1();
@@ -1027,6 +1125,9 @@ public final class SpotifyImportService {
             }
             if (alreadyAdded.contains(uid)) {
                 targetUids.add(uid);
+                continue;
+            }
+            if (!seen.add(uid)) {
                 continue;
             }
             progressDb.saveIntent(account, key, item, match.track);
