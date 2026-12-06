@@ -35,6 +35,7 @@ public final class FeatureFlags {
         ARTIST_LATEST("artist_latest", false, "Последние треки на странице артиста", 0),
         LOCAL_IMPORT("local_import", false, "Импорт треков из локальной папки", 0),
         SPOTIFY_SYNC("spotify_sync", false, "Spotify → VK: добавление найденных треков", 0),
+        SPOTIFY_CSV_SYNC("spotify_csv_sync", false, "Spotify CSV → VK: add-only синхронизация", 0),
         IMPORT_QUEUE("import_queue", false, "Импорт без капчи: дедуп и очередь", 0),
         SPOTIFY_VPN("spotify_vpn", false, "Exportify: обработка 403/без VPN", 0),
         IMPORT_UI("import_ui", false, "Импорт: выбор и фильтр треков перед импортом", 0),
@@ -44,8 +45,10 @@ public final class FeatureFlags {
         MUSIC_QUEUE_TAP("music_queue_tap", false, "Плеер: открытие очереди по нажатию на значок списка", 0),
         MUSIC_COMPACT_MINI_PLAYER("music_compact_mini_player", false, "Музыка: компактная карточка мини-плеера", 0),
         MUSIC_BACKGROUND_PLAYBACK("music_background_playback", false, "Музыка: устойчивое воспроизведение в фоне", 0),
+        MUSIC_OFFLINE_READY("music_offline_ready", false, "Музыка: достоверный READY и офлайн-плейбек", 0),
         MUSIC_HIDE_EDITORIAL("music_hide_editorial", false, "Музыка: скрыть «Собрано редакцией»", 0),
-        MUSIC_RECENT("music_recent", false, "Музыка: раздел «Недавнее»", 0);
+        MUSIC_RECENT("music_recent", false, "Музыка: раздел «Недавнее»", 0),
+        MUSIC_TAB_ORDER("music_tab_order", false, "Музыка: порядок верхних вкладок", 0);
 
         public final String key;
         public final boolean def;
