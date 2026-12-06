@@ -32,6 +32,8 @@ public final class SpotifySyncStore {
         public long lastSync;
         /** True only when the app created this playlist for the import; user playlists stay safe. */
         public boolean created;
+        /** MU-20: SHA-256 of the last CSV that produced this mapping (empty for Spotify API). */
+        public String csvHash = "";
         public Map<String, String> tracks = new LinkedHashMap<>();
 
         public boolean valid() {
@@ -132,6 +134,7 @@ public final class SpotifySyncStore {
                 entry.vkPlaylistId = item.optInt("vk_playlist_id", 0);
                 entry.lastSync = item.optLong("last_sync", 0L);
                 entry.created = item.optBoolean("created", false);
+                entry.csvHash = item.optString("csv_hash", "");
 
                 JSONObject tracks = item.optJSONObject("tracks");
                 if (tracks != null) {
@@ -164,6 +167,7 @@ public final class SpotifySyncStore {
                 item.put("vk_playlist_id", entry.vkPlaylistId);
                 item.put("last_sync", entry.lastSync);
                 item.put("created", entry.created);
+                item.put("csv_hash", entry.csvHash == null ? "" : entry.csvHash);
 
                 JSONObject tracks = new JSONObject();
                 for (Map.Entry<String, String> track : entry.tracks.entrySet()) {

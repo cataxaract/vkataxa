@@ -85,9 +85,15 @@ public final class SpotifyImportService {
 
             StringBuilder builder = new StringBuilder("Синхронизировано");
             if (added > 0 || removed > 0) {
-                builder.append(": +").append(added).append(" / -").append(removed);
+                builder.append(": +").append(added);
+                if (removed > 0) {
+                    builder.append(" / -").append(removed);
+                }
             } else {
                 builder.append(": изменений нет");
+            }
+            if (skipped > 0) {
+                builder.append(", уже было ").append(skipped);
             }
             if (notFound > 0) {
                 builder.append(", не найдено ").append(notFound);
@@ -149,7 +155,7 @@ public final class SpotifyImportService {
             Progress progress,
             Callback callback
     ) {
-        importTracks(context, key, playlistName, spotifyTracks, source, 0, 0, false,
+        importTracks(context, key, playlistName, spotifyTracks, source, 0, 0, false, null,
                 progress, callback);
     }
 
@@ -163,6 +169,7 @@ public final class SpotifyImportService {
             int requestedOwner,
             int requestedPlaylist,
             boolean targetCreated,
+            String csvHash,
             Progress progress,
             Callback callback
     ) {
@@ -218,22 +225,100 @@ public final class SpotifyImportService {
                 result.created = true;
             }
             progressDb.setLabel(account, key, playlistName);
+            boolean managedTarget = result.created;
 
             Set<String> alreadyAdded = progressDb.added(account, key);
-            Set<String> targetUids = readTargetUids(targetOwner, targetPlaylist);
+            List<MusicTrack> targetTracks = readTargetTracks(targetOwner, targetPlaylist);
+            Set<String> targetUids = targetUids(targetTracks);
             progressDb.touch(account, key);
+
+            // MU-20: when this CSV was already imported into the same playlist, the saved stable
+            // source ids let us skip audio.search for tracks that are still present in the target.
+            SpotifySyncStore.Entry previous = SpotifySyncStore.get(context, key);
+            boolean sameTarget = previous != null
+                    && previous.vkOwnerId == targetOwner
+                    && previous.vkPlaylistId == targetPlaylist;
+            // A repeat run into an app-created playlist is a sync, not a new import.
+            result.created = managedTarget && !sameTarget;
+            Set<String> knownSourceIds = new HashSet<>();
+            if (sameTarget) {
+                for (SpotifyTrack track : spotifyTracks) {
+                    if (track == null || track.id == null || track.id.isEmpty()) {
+                        continue;
+                    }
+                    String uid = previous.tracks.get(track.id);
+                    if (uid != null && targetUids.contains(uid)) {
+                        knownSourceIds.add(track.id);
+                    }
+                }
+            }
+            // A VK playlist may expose the same audio under a different owner/audio_id after it was
+            // added. Title/artist/duration matching prevents duplicate search/add even when the
+            // stored uid mapping is stale.
+            Map<String, String> knownByTitle = new HashMap<>();
+            if (!targetTracks.isEmpty() && spotifyTracks != null) {
+                Map<String, List<MusicTrack>> byTitle = new HashMap<>();
+                for (MusicTrack track : targetTracks) {
+                    if (track == null || track.f == null) {
+                        continue;
+                    }
+                    String title = TrackMatcher.normalize(track.f);
+                    if (!title.isEmpty()) {
+                        byTitle.computeIfAbsent(title, ignored -> new ArrayList<>()).add(track);
+                    }
+                }
+                for (SpotifyTrack track : spotifyTracks) {
+                    if (track == null || track.id == null || track.id.isEmpty()
+                            || knownSourceIds.contains(track.id)) {
+                        continue;
+                    }
+                    List<MusicTrack> candidates =
+                            byTitle.get(TrackMatcher.normalize(track.title));
+                    if (candidates == null || candidates.isEmpty()) {
+                        continue;
+                    }
+                    TrackMatcher.Result best = TrackMatcher.pickBest(
+                            candidates, track.artist, track.title, track.durationSeconds());
+                    if (TrackMatcher.acceptable(best)) {
+                        knownSourceIds.add(track.id);
+                        knownByTitle.put(track.id, best.track.y1());
+                    }
+                }
+            }
+            List<SpotifyTrack> toMatch = new ArrayList<>();
+            for (SpotifyTrack track : spotifyTracks) {
+                if (track == null || track.id == null || !knownSourceIds.contains(track.id)) {
+                    toMatch.add(track);
+                }
+            }
+            final int knownCount = knownSourceIds.size();
+            final int csvTotal = spotifyTracks.size();
+            Progress matchProgress = (done, total, status) -> {
+                int overall = knownCount;
+                if (total > 0) {
+                    overall += (int) ((long) done * (csvTotal - knownCount) / total);
+                }
+                progress.onProgress(overall, csvTotal, status);
+            };
+            if (knownCount > 0) {
+                progress.onProgress(knownCount, csvTotal, "Уже есть: " + knownCount);
+            }
+
             List<MusicTrack> addedNow = new ArrayList<>();
-            List<Match> matches = matchTracks(spotifyTracks, progress, result, progressDb,
+            List<AddedPair> addedPairs = new ArrayList<>();
+            List<Match> matches = matchTracks(toMatch, matchProgress, result, progressDb,
                     account, key, batch -> addMatchesImmediately(
                             account, targetOwner, targetPlaylist, progressDb, key, op,
-                            batch, targetUids, alreadyAdded, addedNow));
-            if (matches.isEmpty() && addedNow.isEmpty()) {
+                            batch, targetUids, alreadyAdded, addedNow, addedPairs));
+            if (matches.isEmpty() && addedNow.isEmpty() && knownSourceIds.isEmpty()) {
                 throw new IllegalStateException("Не найдено ни одного трека");
             }
             if (!isOperationCurrent(account, key, operation)) {
                 return;
             }
 
+            Map<String, String> actualUids =
+                    resolveAddedUids(targetOwner, targetPlaylist, addedPairs);
 
             SpotifySyncStore.Entry entry = new SpotifySyncStore.Entry();
             entry.account = account;
@@ -242,9 +327,34 @@ public final class SpotifyImportService {
             entry.vkOwnerId = targetOwner;
             entry.vkPlaylistId = targetPlaylist;
             entry.lastSync = System.currentTimeMillis();
-            entry.created = result.created;
+            entry.created = managedTarget;
+            entry.csvHash = csvHash == null ? "" : csvHash;
+            // MU-20: keep the stable source id -> VK uid mapping for a repeat CSV run into the
+            // same playlist; a temporary search miss must not forget a successfully added track.
+            if (sameTarget) {
+                Set<String> sourceIds = new HashSet<>();
+                for (SpotifyTrack track : spotifyTracks) {
+                    if (track != null && track.id != null && !track.id.isEmpty()) {
+                        sourceIds.add(track.id);
+                    }
+                }
+                for (Map.Entry<String, String> old : previous.tracks.entrySet()) {
+                    if (sourceIds.contains(old.getKey())) {
+                        entry.tracks.put(old.getKey(), old.getValue());
+                    }
+                }
+            }
+            entry.tracks.putAll(knownByTitle);
             for (Match match : matches) {
-                entry.tracks.put(match.spotify.id, match.track.y1());
+                if (match.spotify == null || match.spotify.id == null || match.track == null) {
+                    continue;
+                }
+                String actual = actualUids.get(match.spotify.id);
+                if (actual != null) {
+                    entry.tracks.put(match.spotify.id, actual);
+                } else if (!entry.tracks.containsKey(match.spotify.id)) {
+                    entry.tracks.put(match.spotify.id, match.track.y1());
+                }
             }
             SpotifySyncStore.put(context, entry);
             progressDb.clear(account, key);
@@ -252,7 +362,8 @@ public final class SpotifyImportService {
             result.ownerId = targetOwner;
             result.playlistId = targetPlaylist;
             result.added = addedNow.size();
-            result.skipped = matches.size() - addedNow.size();
+            result.matched += knownCount;
+            result.skipped = knownCount + matches.size() - addedNow.size();
             callback.onDone(result);
         } catch (Throwable error) {
             logImportError("import", error);
@@ -338,7 +449,7 @@ public final class SpotifyImportService {
             List<Match> matches = matchTracks(localTracks, progress, result, progressDb,
                     account, key, batch -> addMatchesImmediately(
                             account, targetOwner, targetPlaylist, progressDb, key, op,
-                            batch, targetUids, alreadyAdded, addedNow));
+                            batch, targetUids, alreadyAdded, addedNow, new ArrayList<>()));
             if (!isOperationCurrent(account, key, operation)) {
                 return;
             }
@@ -609,7 +720,7 @@ public final class SpotifyImportService {
             List<Match> matches = matchTracks(spotifyTracks, progress, result, progressDb,
                     account, key, batch -> addMatchesImmediately(
                             account, ownerId, playlistId, progressDb, key, op, batch,
-                            currentUids, Collections.emptySet(), addedNow));
+                            currentUids, Collections.emptySet(), addedNow, new ArrayList<>()));
             List<MusicTrack> desired = toTracks(matches);
 
             Set<String> sourceIds = new HashSet<>();
@@ -1044,15 +1155,26 @@ public final class SpotifyImportService {
         return false;
     }
 
-    private static Set<String> readTargetUids(int ownerId, int playlistId) throws Exception {
-        List<MusicTrack> tracks = playlistId == 0
+    private static List<MusicTrack> readTargetTracks(int ownerId, int playlistId) throws Exception {
+        return playlistId == 0
                 ? VkPlaylistApi.getMyMusic()
                 : VkPlaylistApi.getPlaylistTracks(ownerId, playlistId);
+    }
+
+    private static Set<String> targetUids(List<MusicTrack> tracks) {
         Set<String> result = new HashSet<>();
-        for (MusicTrack track : tracks) {
-            result.add(track.y1());
+        if (tracks != null) {
+            for (MusicTrack track : tracks) {
+                if (track != null) {
+                    result.add(track.y1());
+                }
+            }
         }
         return result;
+    }
+
+    private static Set<String> readTargetUids(int ownerId, int playlistId) throws Exception {
+        return targetUids(readTargetTracks(ownerId, playlistId));
     }
 
     private static void addLocalMatchesImmediately(
@@ -1106,12 +1228,14 @@ public final class SpotifyImportService {
             List<Match> matches,
             Set<String> targetUids,
             Set<String> alreadyAdded,
-            List<MusicTrack> addedNow
+            List<MusicTrack> addedNow,
+            List<AddedPair> addedPairs
     ) throws Exception {
         if (!isOperationCurrent(account, key, operation)) {
             return;
         }
         Map<String, String> uidToItem = new HashMap<>();
+        Map<String, SpotifyTrack> sourceByUid = new HashMap<>();
         Set<String> seen = new HashSet<>(targetUids);
         seen.addAll(alreadyAdded);
         List<MusicTrack> toAdd = new ArrayList<>();
@@ -1119,6 +1243,7 @@ public final class SpotifyImportService {
             String uid = match.track.y1();
             String item = itemKey(match.spotify);
             uidToItem.put(uid, item);
+            sourceByUid.put(uid, match.spotify);
             if (targetUids.contains(uid)) {
                 progressDb.markAdded(account, key, item, uid);
                 continue;
@@ -1139,16 +1264,23 @@ public final class SpotifyImportService {
 
         progressDb.setStatus(account, key, "adding");
         try {
-            VkPlaylistApi.addTracks(targetOwner, playlistId, toAdd, chunk -> {
+            VkPlaylistApi.addTracks(targetOwner, playlistId, toAdd, (chunk, addedAudioIds) -> {
                 if (!isOperationCurrent(account, key, operation)) {
                     return;
                 }
-                for (MusicTrack track : chunk) {
+                for (int i = 0; i < chunk.size(); i++) {
+                    MusicTrack track = chunk.get(i);
                     String uid = track.y1();
                     String item = uidToItem.getOrDefault(uid, uid);
                     progressDb.markAdded(account, key, item, uid);
                     targetUids.add(uid);
                     addedNow.add(track);
+                    SpotifyTrack source = sourceByUid.get(uid);
+                    if (source != null && source.id != null && !source.id.isEmpty()) {
+                        int audioId = addedAudioIds != null && i < addedAudioIds.length
+                                ? addedAudioIds[i] : 0;
+                        addedPairs.add(new AddedPair(source, audioId, uid));
+                    }
                 }
                 progressDb.touch(account, key);
             });
@@ -1156,6 +1288,88 @@ public final class SpotifyImportService {
             reconcileAdds(account, targetOwner, playlistId, progressDb, key, operation,
                     toAdd, uidToItem);
             throw addError;
+        }
+    }
+
+    private static final class AddedPair {
+        final SpotifyTrack source;
+        final int audioId;
+        final String searchUid;
+
+        AddedPair(SpotifyTrack source, int audioId, String searchUid) {
+            this.source = source;
+            this.audioId = audioId;
+            this.searchUid = searchUid;
+        }
+    }
+
+    private static Map<String, String> resolveAddedUids(
+            int ownerId, int playlistId, List<AddedPair> pairs
+    ) {
+        Map<String, String> result = new HashMap<>();
+        if (pairs == null || pairs.isEmpty()) {
+            return result;
+        }
+        try {
+            List<MusicTrack> target = readTargetTracks(ownerId, playlistId);
+            Map<Integer, String> byAudioId = new HashMap<>();
+            Map<String, List<MusicTrack>> byTitle = new HashMap<>();
+            for (MusicTrack track : target) {
+                if (track == null) {
+                    continue;
+                }
+                int audioId = audioId(track);
+                if (audioId != 0) {
+                    byAudioId.put(audioId, track.y1());
+                }
+                String title = TrackMatcher.normalize(track.f);
+                if (!title.isEmpty()) {
+                    byTitle.computeIfAbsent(title, ignored -> new ArrayList<>()).add(track);
+                }
+            }
+            for (AddedPair pair : pairs) {
+                if (pair == null || pair.source == null || pair.source.id == null) {
+                    continue;
+                }
+                String actual = pair.audioId == 0 ? null : byAudioId.get(pair.audioId);
+                if (actual == null && pair.source != null) {
+                    List<MusicTrack> candidates =
+                            byTitle.get(TrackMatcher.normalize(pair.source.title));
+                    if (candidates != null && !candidates.isEmpty()) {
+                        TrackMatcher.Result best = TrackMatcher.pickBest(
+                                candidates, pair.source.artist, pair.source.title,
+                                pair.source.durationSeconds());
+                        if (TrackMatcher.acceptable(best)) {
+                            actual = best.track.y1();
+                        }
+                    }
+                }
+                result.put(pair.source.id, actual != null ? actual : pair.searchUid);
+            }
+        } catch (Throwable error) {
+            VtLog.w(TAG, "added uid reconcile failed", error);
+            for (AddedPair pair : pairs) {
+                if (pair != null && pair.source != null && pair.source.id != null) {
+                    result.put(pair.source.id, pair.searchUid);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static int audioId(MusicTrack track) {
+        String uid = track == null ? null : track.y1();
+        if (uid == null) {
+            return 0;
+        }
+        int separator = uid.lastIndexOf('_');
+        if (separator < 0 || separator == uid.length() - 1) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(uid.substring(separator + 1));
+        } catch (NumberFormatException ignored) {
+            return 0;
         }
     }
 

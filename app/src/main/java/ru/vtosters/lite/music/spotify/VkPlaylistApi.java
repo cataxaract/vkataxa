@@ -341,7 +341,7 @@ final class VkPlaylistApi {
     }
 
     interface ChunkListener {
-        void onChunkAdded(List<MusicTrack> chunk);
+        void onChunkAdded(List<MusicTrack> chunk, int[] addedAudioIds);
     }
 
     static void addTracks(int ownerId, int playlistId, List<MusicTrack> tracks) throws Exception {
@@ -376,12 +376,16 @@ final class VkPlaylistApi {
 
                 CountDownLatch latch = new CountDownLatch(1);
                 AtomicReference<Throwable> error = new AtomicReference<>();
+                AtomicReference<int[]> addedAudioIds = new AtomicReference<>();
 
                 AudioAddToPlaylist request = builder.a();
                 applyCaptcha(request, "audio.addToPlaylist");
                 request.a(new ApiCallback() {
                     @Override
                     public void a(Object o) {
+                        if (o instanceof AudioAddToPlaylist.c) {
+                            addedAudioIds.set(((AudioAddToPlaylist.c) o).a);
+                        }
                         latch.countDown();
                     }
 
@@ -394,6 +398,9 @@ final class VkPlaylistApi {
 
                 await(latch, error);
                 added = true;
+                if (listener != null) {
+                    listener.onChunkAdded(chunk, addedAudioIds.get());
+                }
             } catch (ApiTimeoutException e) {
                 // BUG-44: the add may have completed server-side; do not refund on timeout.
                 timedOut = true;
@@ -403,9 +410,6 @@ final class VkPlaylistApi {
                 if (!added && !timedOut) {
                     refundAddBudget(budgetGroup);
                 }
-            }
-            if (listener != null) {
-                listener.onChunkAdded(chunk);
             }
             start = end;
         }

@@ -67,7 +67,14 @@ public final class CaptchaImageLoader {
     }
 
     public static byte[] loadForManualEntry(String url) {
-        return load(url, true);
+        // BUG-16: try all hosts for a real image first; VK often returns the placeholder on
+        // vk.com while api.vk.com may still return the captcha. If no real image exists, show
+        // the placeholder instead of an empty area.
+        byte[] real = load(url, true);
+        if (real != null) {
+            return real;
+        }
+        return load(url, false);
     }
 
     private static byte[] load(String url, boolean skipPlaceholder) {
@@ -121,7 +128,7 @@ public final class CaptchaImageLoader {
         if (queryStart >= 0) {
             query = normalized.substring(queryStart);
         }
-        if (query != null && normalized.contains("api.vk.com/captcha.php")) {
+        if (query != null && normalized.contains("captcha.php")) {
             String mobile = "https://m.vk.com/captcha.php" + query;
             if (!result.contains(mobile)) {
                 result.add(mobile);
@@ -130,8 +137,20 @@ public final class CaptchaImageLoader {
             if (!result.contains(web)) {
                 result.add(web);
             }
+            String api = "https://api.vk.com/captcha.php" + query;
+            if (!result.contains(api)) {
+                result.add(api);
+            }
         }
         return result;
+    }
+
+    private static String host(String url) {
+        try {
+            return new URL(url).getHost();
+        } catch (Throwable ignored) {
+            return "?";
+        }
     }
 
     private static byte[] fetch(String url, String userAgent) {
@@ -146,12 +165,14 @@ public final class CaptchaImageLoader {
 
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
-                Log.d(TAG, "captcha image HTTP " + status + " agent=" + shortAgent(userAgent));
+                Log.d(TAG, "captcha image HTTP " + status + " host=" + host(url)
+                        + " agent=" + shortAgent(userAgent));
                 return null;
             }
             String type = connection.getContentType();
             if (type != null && !type.startsWith("image/") && !type.startsWith("application/octet")) {
-                Log.d(TAG, "captcha image content type=" + type + " agent=" + shortAgent(userAgent));
+                Log.d(TAG, "captcha image content type=" + type + " host=" + host(url)
+                        + " agent=" + shortAgent(userAgent));
                 return null;
             }
             try (InputStream input = connection.getInputStream()) {

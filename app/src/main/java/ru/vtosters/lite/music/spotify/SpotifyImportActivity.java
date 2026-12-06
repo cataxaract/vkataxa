@@ -50,15 +50,18 @@ import com.facebook.drawee.generic.RoundingParams;
 import com.facebook.drawee.view.SimpleDraweeView;
 import com.vk.api.sdk.exceptions.VKApiExecutionException;
 import com.vk.core.dialogs.alert.VkAlertDialog;
+import com.vk.dto.music.MusicTrack;
 import com.vk.dto.music.Playlist;
 
 import java.io.File;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -626,11 +629,20 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void addCsvSection() {
-        content.addView(csvCard(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+        // MU-20: CSV add-only sync is opt-in until the device acceptance is finished.
+        boolean csvEnabled = FeatureFlags.isEnabled(FeatureFlags.Flag.SPOTIFY_CSV_SYNC);
+        if (csvEnabled) {
+            content.addView(csvCard(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+        }
         content.addView(localMusicCard());
+
+        if (!csvEnabled) {
+            content.addView(budgetRow());
+            return;
+        }
 
         List<SpotifySyncStore.Entry> entries = SpotifySyncStore.all(this);
         boolean hasCsv = false;
@@ -721,7 +733,8 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
         TextView description = text(
                 "Экспортируйте плейлист Spotify в CSV через Exportify или другой экспортёр "
-                        + "и выберите файл. Логин и Premium не нужны.",
+                        + "и выберите файл. Логин и Premium не нужны. Повторный импорт добавит "
+                        + "только новые треки, VK-треки вне CSV не удаляются.",
                 12,
                 secondaryText(),
                 false
@@ -1164,11 +1177,11 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private interface PlaylistChoice {
-        void onChoice(int ownerId, int playlistId);
+        void onChoice(int ownerId, int playlistId, String title);
     }
 
     private void loadLocalPlaylists(List<SpotifyTrack> tracks, String source) {
-        loadPlaylistsForTarget((ownerId, playlistId) ->
+        loadPlaylistsForTarget((ownerId, playlistId, title) ->
                 runLocalImport(tracks, true, ownerId, playlistId, source));
     }
 
@@ -1200,7 +1213,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                                             Toast.LENGTH_SHORT).show();
                                     return;
                                 }
-                                choice.onChoice(ids[0], ids[1]);
+                                choice.onChoice(ids[0], ids[1], playlist.g);
                             })
                             .setNegativeButton("Отмена", (d, which) -> running = false)
                             .setOnCancelListener(d -> running = false)
@@ -1509,8 +1522,11 @@ public class SpotifyImportActivity extends AppCompatActivity {
         // asks where to import, so an existing playlist can be reused without duplicates.
         SpotifySyncStore.Entry existing = key == null ? null : SpotifySyncStore.get(this, finalKey);
         if (existing != null && existing.valid()) {
-            runCsv(parsed, finalKey, finalName, source,
-                    existing.vkOwnerId, existing.vkPlaylistId, true, existing.created);
+            String label = existing.name == null || existing.name.isEmpty()
+                    ? finalName : existing.name;
+            previewCsv(parsed, finalKey, finalName, source,
+                    existing.vkOwnerId, existing.vkPlaylistId, existing.created,
+                    "плейлист «" + label + "»");
             return;
         }
         showCsvTargets(parsed, finalKey, finalName, source);
@@ -1536,8 +1552,8 @@ public class SpotifyImportActivity extends AppCompatActivity {
                         "В новый плейлист"
                 }, (d, which) -> {
                     if (which == 0) {
-                        runCsv(parsed, finalKey, finalName, source,
-                                VkPlaylistApi.currentUserId(), 0, false, false);
+                        previewCsv(parsed, finalKey, finalName, source,
+                                VkPlaylistApi.currentUserId(), 0, false, "«Моя музыка»");
                     } else if (which == 1) {
                         loadCsvPlaylists(parsed, finalKey, finalName, source);
                     } else {
@@ -1551,8 +1567,11 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     private void loadCsvPlaylists(CsvPlaylistParser.Result parsed, String finalKey,
                                   String finalName, String source) {
-        loadPlaylistsForTarget((ownerId, playlistId) ->
-                runCsv(parsed, finalKey, finalName, source, ownerId, playlistId, false, false));
+        loadPlaylistsForTarget((ownerId, playlistId, title) -> {
+            String label = title == null || title.isEmpty()
+                    ? "выбранный плейлист" : "плейлист «" + title + "»";
+            previewCsv(parsed, finalKey, finalName, source, ownerId, playlistId, false, label);
+        });
     }
 
     private void showNewCsvPlaylistDialog(CsvPlaylistParser.Result parsed, String finalKey,
@@ -1565,12 +1584,14 @@ public class SpotifyImportActivity extends AppCompatActivity {
         new AlertDialog.Builder(this)
                 .setTitle("Новый плейлист")
                 .setView(input)
-                .setPositiveButton("Создать", (d, which) -> {
+                .setPositiveButton("Далее", (d, which) -> {
                     String title = input.getText().toString().trim();
-                    if (title.isEmpty()) {
-                        title = finalName;
-                    }
-                    createCsvPlaylist(parsed, finalKey, title, source);
+                    String targetName = title.isEmpty() ? finalName : title;
+                    CsvSyncPlan plan = CsvSyncPlan.compute(parsed.tracks, parsed.snapshot,
+                            Collections.emptyMap(), "", Collections.emptyList());
+                    confirmCsvImport(parsed, plan, "новый плейлист «" + targetName + "»",
+                            "Создать и импортировать",
+                            () -> createCsvPlaylist(parsed, finalKey, targetName, source));
                 })
                 .setNegativeButton("Отмена", (d, which) -> running = false)
                 .setOnCancelListener(d -> running = false)
@@ -1588,7 +1609,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                         owner, title, "Импортировано из CSV", new ArrayList<>());
                 postToUi(() -> {
                     hideProgress();
-                    runCsv(parsed, finalKey, title, source, owner, playlist.a, false, true);
+                    runCsv(parsed, finalKey, title, source, owner, playlist.a, true);
                 });
             } catch (Throwable error) {
                 postToUi(() -> {
@@ -1601,25 +1622,110 @@ public class SpotifyImportActivity extends AppCompatActivity {
         });
     }
 
+    /**
+     * MU-20: show the add-only diff before starting an import. The target playlist is read once;
+     * the same track set is re-read by the service for the actual UID de-duplication.
+     */
+    private void previewCsv(CsvPlaylistParser.Result parsed, String key, String name,
+                            String source, int targetOwner, int targetPlaylist,
+                            boolean managedTarget, String targetLabel) {
+        if (!isUiActive()) {
+            running = false;
+            return;
+        }
+        running = true;
+        showProgress("Сверяем с VK...");
+        boolean submitted = executeIfActive(() -> {
+            try {
+                List<MusicTrack> target = targetPlaylist == 0
+                        ? VkPlaylistApi.getMyMusic()
+                        : VkPlaylistApi.getPlaylistTracks(targetOwner, targetPlaylist);
+                SpotifySyncStore.Entry entry = SpotifySyncStore.get(this, key);
+                boolean sameTarget = entry != null && entry.valid()
+                        && entry.vkOwnerId == targetOwner
+                        && entry.vkPlaylistId == targetPlaylist;
+                Map<String, String> mapping = sameTarget
+                        ? entry.tracks : Collections.<String, String>emptyMap();
+                CsvSyncPlan plan = CsvSyncPlan.compute(
+                        parsed.tracks,
+                        parsed.snapshot,
+                        mapping,
+                        sameTarget ? entry.csvHash : "",
+                        target
+                );
+                postToUi(() -> {
+                    hideProgress();
+                    if (!isUiActive()) {
+                        running = false;
+                        return;
+                    }
+                    running = true;
+                    confirmCsvImport(parsed, plan, targetLabel,
+                            plan.toAdd == 0 ? "Синхронизировать" : "Импортировать",
+                            () -> runCsv(parsed, key, name, source, targetOwner, targetPlaylist,
+                                    managedTarget));
+                });
+            } catch (Throwable error) {
+                postToUi(() -> {
+                    hideProgress();
+                    running = false;
+                    showCaptchaOrError(error, key, parsed.tracks.size(),
+                            () -> previewCsv(parsed, key, name, source, targetOwner, targetPlaylist,
+                                    managedTarget, targetLabel));
+                });
+            }
+        });
+        if (!submitted) {
+            running = false;
+            hideProgress();
+        }
+    }
+
+    private void confirmCsvImport(CsvPlaylistParser.Result parsed, CsvSyncPlan plan,
+                                  String targetLabel, String action, Runnable confirm) {
+        String details = "Цель: " + targetLabel
+                + "\nК поиску и добавлению в VK: " + plan.toAdd
+                + "\nПропустим: " + plan.inTarget() + " уже в цели";
+        if (plan.titleInTarget > 0) {
+            details += " (по метаданным: " + plan.titleInTarget + ")";
+        }
+        if (plan.extraInTarget > 0) {
+            details += "\nСохраним треки вне CSV: " + plan.extraInTarget;
+        }
+        if (plan.sameHash) {
+            details += "\nФайл совпадает с предыдущим импортом.";
+        }
+        if (parsed.snapshot != null && parsed.snapshot.hasWarnings()) {
+            details += "\n\n" + parsed.snapshot.summary();
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Подтверждение импорта CSV")
+                .setMessage(details)
+                .setPositiveButton(action, (dialog, which) -> confirm.run())
+                .setNegativeButton("Отмена", (dialog, which) -> running = false)
+                .setOnCancelListener(dialog -> running = false)
+                .show();
+    }
+
     private void runCsv(CsvPlaylistParser.Result parsed, String finalKey, String finalName,
-                        String source, int targetOwner, int targetPlaylist, boolean sync,
+                        String source, int targetOwner, int targetPlaylist,
                         boolean managedTarget) {
-        // IMP-4: a truncated/malformed CSV must never trigger mirror deletion.
-        boolean partialCsv = parsed.snapshot != null && parsed.snapshot.partial;
-        if (sync && partialCsv) {
-            Toast.makeText(this, "CSV неполный: добавляем без удаления",
+        // MU-20: CSV sync is add-only; mirror removal is a separate explicit feature (MU-23).
+        if (parsed.snapshot != null && parsed.snapshot.partial) {
+            Toast.makeText(this, "CSV неполный: добавляем найденные треки",
                     Toast.LENGTH_LONG).show();
         }
-        final boolean effectiveSync = sync && !partialCsv;
         running = true;
         cancelRequested = false;
-        showImportProgress(effectiveSync ? "Синхронизируем CSV..." : "Импортируем CSV...");
+        showImportProgress("Импортируем CSV...");
 
         SpotifyImportService.Progress progressCallback = (done, total, message) -> postToUi(() -> {
             if (total > 0) {
                 progress.setProgress((int) (1000f * done / total));
+                status.setText("Обработано " + done + " из " + total + "\n" + message);
+            } else {
+                status.setText(message);
             }
-            status.setText(message);
         });
 
         SpotifyImportService.Callback callback = new SpotifyImportService.Callback() {
@@ -1645,23 +1751,32 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     if (canceled) {
                         return;
                     }
-                    showCaptchaOrError(error, finalKey, parsed.tracks.size(),
-                            () -> runCsv(parsed, finalKey, finalName, source,
-                                    targetOwner, targetPlaylist, effectiveSync, managedTarget));
+                    Runnable retry = () -> runCsv(parsed, finalKey, finalName, source,
+                            targetOwner, targetPlaylist, managedTarget);
+                    ImportProgressDb.PausedJob job = findPausedJob(finalKey);
+                    String reason = job == null ? "" : CsvImportStatus.reason(job.status);
+                    if (!reason.isEmpty() && !isCaptchaPaused(job)) {
+                        new AlertDialog.Builder(SpotifyImportActivity.this)
+                                .setTitle("Импорт CSV приостановлен")
+                                .setMessage(CsvImportStatus.savedProgress(
+                                        job.status, job.added, job.miss, job.total))
+                                .setPositiveButton("Закрыть", null)
+                                .show();
+                    } else {
+                        showCaptchaOrError(error, finalKey, parsed.tracks.size(), retry);
+                    }
                 });
             }
         };
 
         currentTask = submitIfActive(() -> {
-            if (effectiveSync) {
-                SpotifyImportService.syncTracks(this, finalKey, finalName, parsed.tracks,
-                        source, progressCallback, callback);
-            } else if (targetPlaylist == 0 && targetOwner != 0) {
+            if (targetPlaylist == 0 && targetOwner != 0) {
                 SpotifyImportService.importCsvToMyMusic(this, finalKey, finalName,
                         parsed.tracks, source, progressCallback, callback);
             } else {
                 SpotifyImportService.importTracks(this, finalKey, finalName, parsed.tracks,
                         source, targetOwner, targetPlaylist, managedTarget,
+                        parsed.snapshot == null ? null : parsed.snapshot.fileHash,
                         progressCallback, callback);
             }
         });
@@ -1857,18 +1972,8 @@ public class SpotifyImportActivity extends AppCompatActivity {
         String[] titles = new String[jobs.size()];
         for (int i = 0; i < jobs.size(); i++) {
             ImportProgressDb.PausedJob job = jobs.get(i);
-            String note = "";
-            if (job.status != null) {
-                if (job.status.contains("captcha")) {
-                    note = " · нужно подтверждение";
-                } else if (job.status.contains("budget")) {
-                    note = " · лимит добавлений";
-                } else if (job.status.contains("flood")) {
-                    note = " · flood control";
-                }
-            }
-            titles[i] = "Добавлено " + job.added + " из " + job.total
-                    + " · не найдено " + job.miss + "\n" + jobLabel(job) + note;
+            titles[i] = jobLabel(job) + "\n" + CsvImportStatus.savedProgress(
+                    job.status, job.added, job.miss, job.total);
         }
         new VkAlertDialog.Builder(this)
                 .setTitle("Прерванные импорты")
@@ -1946,19 +2051,22 @@ public class SpotifyImportActivity extends AppCompatActivity {
         showCaptchaOrError(error, null, 0, retry);
     }
 
-    private void showCaptchaOrError(Throwable error, String jobKey, int total, Runnable retry) {
-        CaptchaChallenge challenge = CaptchaChallenge.from(error);
-        ImportProgressDb.PausedJob saved = null;
+    private ImportProgressDb.PausedJob findPausedJob(String jobKey) {
         int account = AccountManagerUtils.getUserId();
         if (jobKey != null && account != 0) {
-            for (ImportProgressDb.PausedJob job :
-                    ImportProgressDb.get(this).paused(account)) {
-                if (jobKey.equals(job.key) && isCaptchaPaused(job)) {
-                    saved = job;
-                    break;
+            for (ImportProgressDb.PausedJob job : ImportProgressDb.get(this).paused(account)) {
+                if (jobKey.equals(job.key)) {
+                    return job;
                 }
             }
         }
+        return null;
+    }
+
+    private void showCaptchaOrError(Throwable error, String jobKey, int total, Runnable retry) {
+        CaptchaChallenge challenge = CaptchaChallenge.from(error);
+        ImportProgressDb.PausedJob job = findPausedJob(jobKey);
+        ImportProgressDb.PausedJob saved = job != null && isCaptchaPaused(job) ? job : null;
         if (challenge != null || saved != null || isCaptchaFailure(error)) {
             showCaptchaDialog(challenge != null || saved == null ? challenge : saved.captchaChallenge(),
                     saved, total, retry);
@@ -2058,6 +2166,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
             builder.setPositiveButton("Отправить", null);
         }
         android.app.AlertDialog dialog = builder.create();
+        dialog.setCanceledOnTouchOutside(false);
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         root.requestFocus();
@@ -2081,8 +2190,22 @@ public class SpotifyImportActivity extends AppCompatActivity {
                             + resume.getText() + "»");
                 }
             });
-            resume.setOnClickListener(v -> retryCaptcha(dialog, account, null, retry));
+            resume.setOnClickListener(v -> {
+                clearCaptcha(job, account);
+                retryCaptcha(dialog, account, null, retry);
+            });
         }
+
+        Button refresh = new Button(context);
+        refresh.setText("Получить новую капчу");
+        refresh.setAllCaps(false);
+        refresh.setMinHeight(dp(48));
+        refresh.setOnClickListener(v -> {
+            clearCaptcha(job, account);
+            dialog.dismiss();
+            retry.run();
+        });
+        root.addView(refresh);
 
         dialog.show();
         dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setAllCaps(false);
@@ -2109,23 +2232,45 @@ public class SpotifyImportActivity extends AppCompatActivity {
             byte[] bytes = CaptchaImageLoader.loadForManualEntry(challenge.imageUrl);
             android.graphics.Bitmap bitmap = bytes == null
                     ? null : BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            boolean placeholder = bytes != null && CaptchaImageLoader.isPlaceholder(bytes);
             postToUi(() -> {
                 if (!dialog.isShowing()) {
                     return;
                 }
-                if (bitmap == null) {
-                    hint.setText(hasValidation ? "Картинка недоступна. Подтвердите в браузере."
-                            : "Картинка недоступна. Выберите «Позже».");
-                    return;
+                if (bitmap != null) {
+                    image.setImageBitmap(bitmap);
+                    image.setVisibility(View.VISIBLE);
+                    if (placeholder) {
+                        hint.setText("VK вернул заглушку вместо картинки. "
+                                + "Нажмите «Получить новую капчу».");
+                    } else {
+                        hint.setText("Введите код с картинки");
+                    }
+                } else if (hasValidation) {
+                    hint.setText("Картинка недоступна. Подтвердите в браузере.");
+                } else {
+                    hint.setText("Картинка недоступна. Нажмите «Получить новую капчу».");
                 }
-                image.setImageBitmap(bitmap);
-                image.setVisibility(View.VISIBLE);
-                hint.setText("Введите код с картинки");
                 input.setVisibility(View.VISIBLE);
                 dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
                 submit.setEnabled(true);
+                input.requestFocus();
             });
         });
+    }
+
+    private void clearCaptcha(ImportProgressDb.PausedJob job, int account) {
+        if (job == null || job.key == null) {
+            return;
+        }
+        try {
+            ImportProgressDb db = ImportProgressDb.get(this);
+            db.clearCaptcha(account, job.key);
+            // The challenge is gone; a later "Продолжить" must retry the request instead of
+            // reopening an empty captcha dialog.
+            db.setStatus(account, job.key, "paused");
+        } catch (Throwable ignored) {
+        }
     }
 
     private void retryCaptcha(android.app.AlertDialog dialog, int account,
@@ -2201,7 +2346,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                             return;
                         }
                         runCsv(parsed, job.key, jobLabel(job), finalSource,
-                                job.ownerId, job.playlistId, false, false);
+                                job.ownerId, job.playlistId, false);
                     });
                 } catch (Throwable error) {
                     postToUi(() -> {
