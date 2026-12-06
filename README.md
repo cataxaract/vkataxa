@@ -2,7 +2,7 @@
 
 **VKataxa** — форк VTosters Lite, модифицированного клиента ВКонтакте, основанный на версии **5.56.1 (4839)**.
 
-**Текущая версия мода:** 1.1.7 — см. [RELEASE_NOTES.md](RELEASE_NOTES.md).
+**Текущая версия мода:** 1.1.8 — см. [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 - Предложить идею или сообщить о баге: [Issues](https://github.com/cataxaract/vkataxa/issues)
 - Свежие сборки: [Actions](https://github.com/cataxaract/vkataxa/actions) <sup><sub>(могут содержать баги)</sub></sup>

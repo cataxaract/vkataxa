@@ -1,3 +1,38 @@
+## v1.1.8
+
+### Added
+- Offline playback baseline (MU-15, `music_offline_ready`, off by default): a local MP3 is published as READY only after its size/MP3 frame sync pass and an atomic `.part` replacement; legacy `track_old.mp3` files are recovered; the native player receives `file://.../vt_tracks/<id>/track.mp3`; cached lists omit missing/unreadable files; queue downloads now report one terminal success or failure.
+- CSV add-only preview (MU-20, `spotify_csv_sync`, off by default): the confirmation shows the target, how many tracks will be added, already present, and preserved outside the CSV, plus file warnings/partial state. Repeat imports reuse stable source IDs and resolve the actual VK UIDs after adding.
+- Music top-tab order (UI-MU-09, `music_tab_order`, off by default): drag the upper Music tabs in the dock-bar editor, save the order per account, apply it to the Music catalog, and reset it.
+- "Недавнее" on the Music home (UI-MU-05, `music_recent`, off by default): the native home section is updated from actual playback history and account state, with no empty placeholder row.
+- Smart-shuffle accessibility and status: recommendation rows get a TalkBack label on Android < 30, a stop reason is shown in the player/toast, and the temporary mode selector was removed from Music settings; the mode remains on the player control.
+
+### Changed
+- Smart shuffle discards a late recommendation after a manual skip, isolates an old request when the mode changes, and stops on VK 9/14 with a single request and no retries. Large queues are capped at 50 inserts per session.
+- Background playback fallback now actually receives the last-activity pause (duplicate Activity entries fixed) and ignores media sessions of foreign packages; it logs the exact condition when it acquires or releases the fallback locks.
+- Captcha dialog adds "Получить новую капчу", detects a placeholder image, and disables outside-touch dismissal. Paused import jobs show the saved counts and the reason (captcha/flood/budget).
+- CSV import is add-only; the CSV card is hidden unless `spotify_csv_sync` is enabled, while the hourly budget control remains available.
+
+### Fixed
+- `ID3Tagger` no longer loses the file for MP3s without an ID3v2 tag or leaves only `track_old.mp3`; a failed tag restores the source before an optional publish.
+- Queue download completion no longer hangs or finishes without UI feedback: synchronous failures and worker exceptions report `onFailure`, and the aggregate reports success only after all tracks, otherwise the first error once.
+- Removing a cached track/playlist is account-scoped; a file shared by another playlist is kept while any membership still references it.
+- Offline playback no longer silently substitutes the network for a missing local file in airplane mode; missing files are skipped from the injected list.
+
+### Verified
+- `compileDevJavaWithJavac` and the full `buildVTLDev` succeed; APK is 80,093,857 bytes, zipaligned and signed with the existing debug certificate.
+- JVM fake-data runs: cache validator (valid/ID3/random/tiny/missing/legacy recovery) and queue aggregate (all success, success+failure, first error) pass.
+- Device A001T (Android 16): airplane-mode cold start shows cached tracks; a selected track logs `VT:MusicCache: offline hit`, plays `file://.../track.mp3` with ExoPlayer READY, pause keeps position (15,156 ms), next/prev work, shuffle changes the playback order, and a missing file is omitted. 862 tracks became READY after legacy recovery; a new MP3 downloaded as 5,690,202 bytes without `_old`.
+- Background playback: Home, lock screen (~60 s, Dozing) and forced Doze (~90 s, IDLE) keep PLAYING and advance the track; `PlayerService` is foreground and holds the native lock; pause/stop release the locks; media keys 85/87/88 work. Forced fallback acquired `VKataxa:MusicBackground` and a Wi-Fi lock, then released both on pause.
+
+### Known limitations
+- "Перемешать все" from the cached catalog with a large restored queue still fails with `FAILED BINDER TRANSACTION` (parcel 5,746,844 bytes); `PlayerService` does not start. The baseline selected-track/next/prev/shuffle path works, but queue paging/trimming is still needed.
+- Full device playlist-download completion and two-playlist membership deletion remain unverified; the file stayed after "Удалить из кеша" with another playlist reference, but membership was not read independently from the DB.
+- `music_offline_ready`, `spotify_csv_sync`, `music_tab_order`, `music_recent`, `music_background_playback` and `music_smart_shuffle` remain off by default. Real VK captcha submission, full 100-track import, light theme, large font and TalkBack acceptance are still pending.
+- Background fallback cannot connect on a cold start with foreground service denied and no previously posted VK media notification (no media token).
+- Smart shuffle remains limited to the active queue, 50 inserts/session and a fixed activation interval; the cached-catalog shuffle blocker above is separate.
+- APK metadata remains VK 5.56.1 (4839); the mod release is 1.1.8.
+
 ## v1.1.7
 
 ### Added
