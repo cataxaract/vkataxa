@@ -5,8 +5,10 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewTreeObserver;
+import android.widget.TextView;
 
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -27,11 +29,12 @@ import ru.vtosters.lite.utils.AndroidUtils;
 
 final class SmartShuffleRecommendationHook {
     private static final String TAG = "SmartShuffleMarks";
-    private static final String LABEL = "Рекомендация умного перемешивания";
+    private static final String LABEL = "Рекомендация";
     // PlaylistHolder uses this ID for the RecyclerView backed by MusicPlayerTrackListAdapter.
     private static final int QUEUE_ID = 2131364677;
     private static final Set<View> WATCHING = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<RecyclerView> INSTALLED = Collections.newSetFromMap(new WeakHashMap<>());
+    private static final WeakHashMap<View, LegacyDescription> LEGACY_DESCRIPTIONS = new WeakHashMap<>();
 
     private SmartShuffleRecommendationHook() {
     }
@@ -68,7 +71,6 @@ final class SmartShuffleRecommendationHook {
         if (!INSTALLED.add(queue)) {
             return true;
         }
-        // TEMP-UI(MU-17): отличаем рекомендации в штатной очереди до обновления её строк.
         queue.addItemDecoration(new RecommendationBadge());
         queue.getViewTreeObserver().addOnPreDrawListener(() -> {
             HookGuard.safe(TAG, () -> updateAccessibility(queue));
@@ -89,22 +91,60 @@ final class SmartShuffleRecommendationHook {
     }
 
     private static void updateAccessibility(RecyclerView queue) {
-        if (Build.VERSION.SDK_INT < 30 || !queue.isShown()) {
+        if (!queue.isShown()) {
             return;
         }
         boolean enabled = FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE);
         for (int i = 0; i < queue.getChildCount(); i++) {
             View row = queue.getChildAt(i);
-            View title = row.findViewById(R.id.audio_title);
-            View label = title == null ? row : title;
-            CharSequence state = label.getStateDescription();
-            if (enabled && isMarked(queue, row)) {
+            boolean marked = enabled && isMarked(queue, row);
+            if (Build.VERSION.SDK_INT < 30) {
+                updateLegacyDescription(row, marked);
+                continue;
+            }
+            CharSequence state = row.getStateDescription();
+            if (marked) {
                 if (state == null) {
-                    label.setStateDescription(LABEL);
+                    row.setStateDescription(LABEL);
                 }
             } else if (state != null && LABEL.contentEquals(state)) {
-                label.setStateDescription(null);
+                row.setStateDescription(null);
             }
+        }
+    }
+
+    private static void updateLegacyDescription(View row, boolean marked) {
+        View view = row.findViewById(R.id.audio_title);
+        if (!(view instanceof TextView)) {
+            return;
+        }
+        TextView title = (TextView) view;
+        CharSequence description = title.getContentDescription();
+        LegacyDescription previous = LEGACY_DESCRIPTIONS.get(title);
+        boolean ownsDescription = previous != null && TextUtils.equals(description, previous.marked);
+        CharSequence original = ownsDescription ? previous.original : description;
+        if (marked) {
+            CharSequence text = TextUtils.isEmpty(original) ? title.getText() : original;
+            String label = text + ". " + LABEL;
+            if (!TextUtils.equals(description, label)) {
+                title.setContentDescription(label);
+                LEGACY_DESCRIPTIONS.put(title, new LegacyDescription(original, label));
+            }
+        } else if (previous != null) {
+            if (ownsDescription) {
+                title.setContentDescription(original);
+            }
+            LEGACY_DESCRIPTIONS.remove(title);
+        }
+    }
+
+    private static final class LegacyDescription {
+        private final CharSequence original;
+        private final String marked;
+
+        LegacyDescription(CharSequence original, String marked) {
+            this.original = original;
+            this.marked = marked;
         }
     }
 

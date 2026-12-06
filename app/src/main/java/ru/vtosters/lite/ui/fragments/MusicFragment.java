@@ -21,12 +21,10 @@ import com.vtosters.lite.ui.SummaryListPreference;
 import ru.vtosters.hooks.other.Preferences;
 import ru.vtosters.hooks.other.ThemesUtils;
 import ru.vtosters.lite.core.flags.FeatureFlags;
-import ru.vtosters.lite.core.guard.HookGuard;
 import ru.vtosters.lite.downloaders.AudioDownloader;
 import ru.vtosters.lite.music.LastFMScrobbler;
 import ru.vtosters.lite.music.spotify.MusicDedupeFragment;
 import ru.vtosters.lite.music.spotify.SpotifyImportActivity;
-import ru.vtosters.lite.music.smart.SmartShuffleController;
 import ru.vtosters.lite.music.smart.SmartShuffleSettings;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
@@ -85,17 +83,7 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
             );
         }
 
-        // TEMP-UI(MU-17): выбор режима и интервала из настроек. Удалить временный вход после переноса в плеер.
         if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE)) {
-            addThemedMusicPreference(
-                    "music_smart_shuffle",
-                    "Режим воспроизведения",
-                    smartShuffleSummary(),
-                    preference -> {
-                        showSmartShuffleModeDialog(preference);
-                        return true;
-                    }
-            );
             addThemedMusicPreference(
                     "music_smart_shuffle_interval",
                     "Рекомендация каждые N треков",
@@ -523,30 +511,6 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
         };
     }
 
-    private static String smartShuffleSummary() {
-        return HookGuard.safe("SmartShuffle", "Режим недоступен",
-                () -> SmartShuffleController.get().mode().label);
-    }
-
-    private void showSmartShuffleModeDialog(androidx.preference.Preference preference) {
-        SmartShuffleController controller = SmartShuffleController.get();
-        SmartShuffleController.Mode[] modes = SmartShuffleController.Mode.values();
-        String[] labels = Arrays.stream(modes).map(mode -> mode.label).toArray(String[]::new);
-        int selected = HookGuard.safe("SmartShuffle", -1, () -> controller.mode().ordinal());
-        ArrayAdapter<String> adapter = musicChoiceAdapter(labels);
-        new VkAlertDialog.Builder(requireContext())
-                .setTitle("Режим воспроизведения")
-                .setSingleChoiceItems(adapter, selected, (dialog, which) -> {
-                    if (!HookGuard.safe("SmartShuffle", false, () -> controller.selectMode(modes[which]))) {
-                        AndroidUtils.sendToast("Не удалось переключить режим. Проверьте текущую очередь");
-                    }
-                    preference.setSummary(smartShuffleSummary());
-                    dialog.dismiss();
-                })
-                .setNegativeButton("Отмена", null)
-                .show();
-    }
-
     private void showSmartShuffleIntervalDialog() {
         int[] values = {2, 3, 4, 5, 7, 10, 15};
         String[] items = new String[values.length];
@@ -567,11 +531,6 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
                             findPreference("music_smart_shuffle_interval");
                     if (preference != null) {
                         preference.setSummary("Сейчас: " + SmartShuffleSettings.interval());
-                    }
-                    androidx.preference.Preference smart =
-                            findPreference("music_smart_shuffle");
-                    if (smart != null) {
-                        smart.setSummary(smartShuffleSummary());
                     }
                     dialog.dismiss();
                 })

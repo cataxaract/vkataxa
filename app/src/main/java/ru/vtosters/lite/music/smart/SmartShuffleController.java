@@ -15,10 +15,12 @@ import com.vtosters.lite.audio.player.SmartShuffleQueueBridge;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.lang.ref.WeakReference;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,6 +61,9 @@ public final class SmartShuffleController extends PlayerListener.a {
     private int failures;
     private int generation;
     private String lastTrackUuid;
+    private String pendingTrackUuid;
+    private String stopReason;
+    private WeakReference<Runnable> stopListener = new WeakReference<>(null);
 
     private SmartShuffleController() {
     }
@@ -80,6 +85,16 @@ public final class SmartShuffleController extends PlayerListener.a {
             return "Выключено";
         }
         return stopped ? "Остановлено" : "Включено";
+    }
+
+    public String stopReason() {
+        return active && account == AccountManagerUtils.getUserId() ? stopReason : null;
+    }
+
+    public void setStopListener(Runnable listener) {
+        if (stopListener.get() != listener) {
+            stopListener = new WeakReference<>(listener);
+        }
     }
 
     public enum Mode {
@@ -147,7 +162,9 @@ public final class SmartShuffleController extends PlayerListener.a {
         insertedCount = 0;
         failures = 0;
         pending = false;
+        pendingTrackUuid = null;
         stopped = false;
+        stopReason = null;
         inserting = false;
         removing = false;
         generation++;
@@ -171,6 +188,7 @@ public final class SmartShuffleController extends PlayerListener.a {
         }
         active = false;
         pending = false;
+        pendingTrackUuid = null;
         stopped = true;
         generation++;
         if (account == AccountManagerUtils.getUserId()) {
@@ -250,6 +268,7 @@ public final class SmartShuffleController extends PlayerListener.a {
             VtLog.w(TAG, "account changed: stopping smart shuffle");
             active = false;
             pending = false;
+            pendingTrackUuid = null;
             stopped = true;
             generation++;
             insertedUuids.clear();
@@ -271,14 +290,27 @@ public final class SmartShuffleController extends PlayerListener.a {
             return;
         }
         lastTrackUuid = uuid;
+        if (pending && !Objects.equals(pendingTrackUuid, uuid)) {
+            // The answer was requested for the previous track. Do not insert it after a manual
+            // skip: invalidate the request and wait for the next interval instead of retrying.
+            cancelPendingRequest();
+        }
         if (uuid != null && insertedUuids.contains(uuid)) {
             return;
         }
         sourceSinceInsert++;
-        maybeRequest(current.t1());
+        maybeRequest(current.t1(), uuid);
     }
 
-    private void maybeRequest(MusicTrack current) {
+    private void cancelPendingRequest() {
+        pending = false;
+        pendingTrackUuid = null;
+        sourceSinceInsert = 0;
+        generation++;
+        VtLog.i(TAG, "late recommendation invalidated: track changed");
+    }
+
+    private void maybeRequest(MusicTrack current, String currentUuid) {
         if (!SmartShufflePlanner.shouldRequest(sourceSinceInsert, interval, pending, stopped,
                 insertedCount, maxInserts)) {
             return;
@@ -289,6 +321,7 @@ public final class SmartShuffleController extends PlayerListener.a {
             return;
         }
         pending = true;
+        pendingTrackUuid = currentUuid;
         final int requestGeneration = ++generation;
         executor.execute(() -> {
             try {
@@ -334,7 +367,18 @@ public final class SmartShuffleController extends PlayerListener.a {
             deactivate();
             return;
         }
+        PlayerTrack current = SmartShuffleQueueBridge.current();
+        String currentUuid = current == null ? null : current.v1();
+        if (!Objects.equals(pendingTrackUuid, currentUuid)) {
+            // Defensive check for a queue change that was not observed as a track event yet.
+            pending = false;
+            pendingTrackUuid = null;
+            sourceSinceInsert = 0;
+            VtLog.i(TAG, "late recommendation discarded: current track changed");
+            return;
+        }
         pending = false;
+        pendingTrackUuid = null;
         if (stopped) {
             return;
         }
@@ -400,7 +444,7 @@ public final class SmartShuffleController extends PlayerListener.a {
         failures++;
         sourceSinceInsert = 0;
         if (failures >= 2) {
-            stopped = true;
+            stopRecommendations("Умное перемешивание остановлено: нет новых рекомендаций");
             VtLog.w(TAG, "no candidates twice: smart shuffle stopped");
         }
     }
@@ -410,12 +454,31 @@ public final class SmartShuffleController extends PlayerListener.a {
             return;
         }
         pending = false;
+        pendingTrackUuid = null;
         failures++;
         sourceSinceInsert = 0;
         if (stop || failures >= 2) {
-            stopped = true;
+            String reason = "Умное перемешивание остановлено: не удалось получить рекомендации";
+            if (error instanceof RateLimiter.CaptchaRequiredException
+                    || (error instanceof VKApiExecutionException
+                    && RateLimiter.isCaptcha(((VKApiExecutionException) error).d()))) {
+                reason = "Умное перемешивание остановлено: VK запросил капчу";
+            } else if (error instanceof VKApiExecutionException
+                    && RateLimiter.isFloodLike(((VKApiExecutionException) error).d())) {
+                reason = "Умное перемешивание остановлено: VK ограничил запросы";
+            }
+            stopRecommendations(reason);
         }
         VtLog.w(TAG, "recommendation request failed", error);
+    }
+
+    private void stopRecommendations(String reason) {
+        stopped = true;
+        stopReason = reason;
+        Runnable listener = stopListener.get();
+        if (listener != null) {
+            listener.run();
+        }
     }
 
     private void refreshSourceIds() {

@@ -8,7 +8,10 @@ import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Button;
 import android.widget.ImageView;
 
 import androidx.appcompat.widget.TooltipCompat;
@@ -34,6 +37,7 @@ public final class PlayerQueueHook {
     private static final int SHUFFLE_CONTROL_ID = 2131364901;
     private static final int REPEAT_CONTROL_ID = 2131364693;
     private static final WeakHashMap<View, Drawable> SMART_BADGES = new WeakHashMap<>();
+    private static final WeakHashMap<View, QueueButton> QUEUE_BUTTONS = new WeakHashMap<>();
     private static final Set<View> WATCHING = Collections.newSetFromMap(new WeakHashMap<>());
 
     private PlayerQueueHook() {
@@ -46,7 +50,22 @@ public final class PlayerQueueHook {
         }
         View decor = activity.getWindow().getDecorView();
         SmartShuffleRecommendationHook.watch(decor);
+        Runnable showStopReason = () -> HookGuard.safe("PlayerQueueHook", () -> {
+            if (!decor.hasWindowFocus()) {
+                return;
+            }
+            bindShuffle(activity);
+            String reason = SmartShuffleController.get().stopReason();
+            if (reason != null) {
+                AndroidUtils.sendToast(reason);
+            }
+        });
+        SmartShuffleController.get().setStopListener(showStopReason);
         Runnable bindControls = () -> HookGuard.safe("PlayerQueueHook", () -> {
+            if (decor.hasWindowFocus()) {
+                SmartShuffleController.get().setStopListener(showStopReason);
+            }
+            bindQueueButton(activity);
             bindShuffle(activity);
             bindRepeat(activity);
             QueueDragHook.install(decor);
@@ -55,28 +74,71 @@ public final class PlayerQueueHook {
             decor.getViewTreeObserver().addOnGlobalLayoutListener(bindControls::run);
         }
         decor.post(bindControls);
-        HookGuard.safe("PlayerQueueHook", () -> {
-            if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_QUEUE_TAP)) {
-                return;
-            }
-            View pagerView = activity.findViewById(R.id.pager);
-            View queueIcon = activity.findViewById(R.id.dot3);
-            if (!(pagerView instanceof ViewPager) || queueIcon == null || queueIcon.isClickable()) {
-                return;
-            }
-            ViewPager pager = (ViewPager) pagerView;
+    }
 
-            // TEMP-UI(UI-MU-01): нажатие на существующий значок открывает «Далее». Удалить после редизайна.
-            queueIcon.setOnClickListener(view -> HookGuard.safe("PlayerQueueHook", () -> {
+    private static void bindQueueButton(Activity activity) {
+        View pagerView = activity.findViewById(R.id.pager);
+        View icon = activity.findViewById(R.id.dot3);
+        if (!(pagerView instanceof ViewPager) || icon == null) {
+            return;
+        }
+        boolean enabled = FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_QUEUE_TAP);
+        QueueButton button = QUEUE_BUTTONS.get(icon);
+        if (enabled && button == null && !icon.isClickable()) {
+            QUEUE_BUTTONS.put(icon, new QueueButton(icon, (ViewPager) pagerView));
+        } else if (!enabled && button != null) {
+            button.restore(icon);
+            QUEUE_BUTTONS.remove(icon);
+        }
+    }
+
+    private static final class QueueButton extends View.AccessibilityDelegate {
+        private final CharSequence originalDescription;
+        private final int originalFocusable;
+        private final int originalImportance;
+        private final View.AccessibilityDelegate originalDelegate;
+
+        QueueButton(View icon, ViewPager pager) {
+            originalDescription = icon.getContentDescription();
+            originalFocusable = Build.VERSION.SDK_INT >= 26 ? icon.getFocusable()
+                    : icon.isFocusable() ? View.FOCUSABLE : View.NOT_FOCUSABLE;
+            originalImportance = icon.getImportantForAccessibility();
+            originalDelegate = Build.VERSION.SDK_INT >= 29 ? icon.getAccessibilityDelegate() : null;
+            icon.setContentDescription("Далее");
+            icon.setFocusable(true);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            icon.setAccessibilityDelegate(this);
+            icon.setOnClickListener(view -> HookGuard.safe("PlayerQueueHook", () -> {
                 PagerAdapter adapter = pager.getAdapter();
                 if (adapter != null && adapter.getCount() > 1
                         && FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_QUEUE_TAP)) {
                     pager.setCurrentItem(adapter.getCount() - 1, true);
                 }
             }));
-            queueIcon.setContentDescription("Очередь воспроизведения");
-            queueIcon.setFocusable(true);
-        });
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+            if (originalDelegate == null) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+            } else {
+                originalDelegate.onInitializeAccessibilityNodeInfo(host, info);
+            }
+            info.setClassName(Button.class.getName());
+        }
+
+        void restore(View icon) {
+            icon.setOnClickListener(null);
+            icon.setClickable(false);
+            if (Build.VERSION.SDK_INT >= 26) {
+                icon.setFocusable(originalFocusable);
+            } else {
+                icon.setFocusable(originalFocusable == View.FOCUSABLE);
+            }
+            icon.setImportantForAccessibility(originalImportance);
+            icon.setAccessibilityDelegate(originalDelegate);
+            icon.setContentDescription(originalDescription);
+        }
     }
 
     private static void bindShuffle(Activity activity) {
@@ -86,7 +148,6 @@ public final class PlayerQueueHook {
         }
         Drawable badge = SMART_BADGES.get(control);
         if (badge == null) {
-            // TEMP-UI(MU-17): смена режимов штатной кнопкой и метка smart. Перенести при нативном обновлении.
             badge = new ShuffleBadge();
             SMART_BADGES.put(control, badge);
             Drawable modeBadge = badge;
@@ -117,7 +178,8 @@ public final class PlayerQueueHook {
     }
 
     private static void updateShuffle(View control, Drawable badge) {
-        SmartShuffleController.Mode mode = SmartShuffleController.get().mode();
+        SmartShuffleController controller = SmartShuffleController.get();
+        SmartShuffleController.Mode mode = controller.mode();
         int size = AndroidUtils.dp2px(13);
         int end = control.getWidth() - AndroidUtils.dp2px(3);
         badge.setBounds(end - size, 0, end, size);
@@ -126,7 +188,12 @@ public final class PlayerQueueHook {
         } else {
             control.getOverlay().remove(badge);
         }
-        renderMode((ImageView) control, "Режим воспроизведения: " + mode.label,
+        String label = "Режим воспроизведения: " + mode.label;
+        String reason = controller.stopReason();
+        if (reason != null) {
+            label += ". " + reason;
+        }
+        renderMode((ImageView) control, label,
                 mode != SmartShuffleController.Mode.ORDERED);
     }
 
