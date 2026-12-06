@@ -16,6 +16,7 @@ import ru.vtosters.lite.core.guard.HookGuard;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.music.cache.helpers.PlaylistHelper;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
+import ru.vtosters.lite.music.wave.MusicTabOrder;
 import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.sponsorpost.utils.GzipDecompressor;
@@ -59,7 +60,7 @@ public class CatalogJsonInjector {
                 removeUnsupportedLayouts(blocks);
                 HookGuard.safe("CatalogJsonInjector", () -> {
                     try {
-                        addRecentPlaylists(json, blocks);
+                        markRecentHome(blocks);
                     } catch (JSONException error) {
                         throw new IllegalStateException("Recent catalog block", error);
                     }
@@ -77,6 +78,8 @@ public class CatalogJsonInjector {
 
                 setDefaultAudioPage(oldItems, catalog);
             }
+
+            MusicTabOrder.captureRoutes(oldItems);
 
             if (!repo().isCacheEmpty() && !LibVKXClient.isIntegrationEnabled()) { // inj in playlist list
                 var noPlaylists = !json.has("playlists");
@@ -109,11 +112,17 @@ public class CatalogJsonInjector {
         return json;
     }
 
-    private static void addRecentPlaylists(JSONObject json, JSONArray blocks) throws JSONException {
+    private static void markRecentHome(JSONArray blocks) throws JSONException {
         if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)) {
             return;
         }
-        List<Playlist> recent = repo().recentPlaylists().get();
+        int account = getUserId();
+        if (account > 0) {
+            RecentCatalogHook.markHome(blocks, account);
+        }
+    }
+
+    static void addRecentPlaylists(JSONObject json, JSONArray blocks, List<Playlist> recent) throws JSONException {
         if (recent.isEmpty()) {
             return;
         }
@@ -144,7 +153,7 @@ public class CatalogJsonInjector {
         }
         JSONObject header = getCatalogHeader("Недавнее").put("id", "vt_recent_header");
         JSONObject cards = new JSONObject()
-                .put("id", "vt_recent_cards")
+                .put("id", RecentCatalogHook.CARDS_ID)
                 .put("data_type", "music_playlists")
                 .put("layout", new JSONObject().put("name", "large_slider").put("is_editable", 0))
                 .put("playlists_ids", ids);
@@ -167,6 +176,9 @@ public class CatalogJsonInjector {
             }
             fixDailyMix(blocks);
             removeUnsupportedLayouts(blocks);
+            if (isUsersCatalog && !useOldAppVer) {
+                markRecentHome(blocks);
+            }
 
             if (!isUsersCatalog || repo().isCacheEmpty() || LibVKXClient.isIntegrationEnabled()) {
                 return; // early return if not users catalog or no tracks or integration enabled

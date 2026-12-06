@@ -50,6 +50,7 @@ public final class WaveTabInjector {
         );
 
         tabs.add(0, wave);
+        MusicTabOrder.applyToCatalog(tabs);
     }
 
     public static CatalogViewHolder maybeCreateHolder(UIBlock block, CatalogEntryPointParams params) {

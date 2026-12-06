@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 package ru.vtosters.lite.music.repository;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import com.vk.api.audio.AudioAdd;
 import com.vk.api.audio.AudioAddToPlaylist;
 import com.vk.api.audio.AudioDelete;
@@ -64,6 +67,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
             new MutableStore<>(Collections.emptyList());
     private final MutableStore<List<Playlist>> recentPlaylistsStore =
             new MutableStore<>(Collections.emptyList());
+    private final Handler recentMain = new Handler(Looper.getMainLooper());
 
     private volatile List<MusicTrack> rawCachedTracks = Collections.emptyList();
     private volatile List<MusicTrack> rawLikedTracks = Collections.emptyList();
@@ -383,7 +387,14 @@ public final class MusicRepositoryImpl implements MusicRepository {
     }
 
     private void publishRecent(int account) {
-        recentPlaylistsStore.set(Collections.unmodifiableList(MusicRecentApi.load(account)));
+        int generation = accountGeneration.get();
+        List<Playlist> recent = Collections.unmodifiableList(MusicRecentApi.load(account));
+        recentMain.post(() -> {
+            if (generation == accountGeneration.get() && account == activeAccount
+                    && account == AccountManagerUtils.getUserId()) {
+                recentPlaylistsStore.set(recent);
+            }
+        });
         recentSynced = true;
     }
 

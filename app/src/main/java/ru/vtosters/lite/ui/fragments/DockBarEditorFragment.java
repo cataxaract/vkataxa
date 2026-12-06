@@ -5,6 +5,7 @@ import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -15,10 +16,12 @@ import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import com.vtosters.lite.R;
+import ru.vtosters.lite.music.wave.MusicTabOrder;
 import ru.vtosters.lite.themes.hooks.TextViewHook;
 import ru.vtosters.lite.ui.adapters.CategorizedAdapter;
 import ru.vtosters.lite.ui.components.DockBarEditorManager;
 import ru.vtosters.lite.ui.components.ItemMovingCallback;
+import ru.vtosters.lite.ui.components.MusicTabOrderDialog;
 import ru.vtosters.lite.utils.LayoutUtils;
 
 import static ru.vtosters.lite.utils.AndroidUtils.dp2px;
@@ -74,6 +77,16 @@ public class DockBarEditorFragment extends BaseToolbarFragment {
         var resetParams = LayoutUtils.createLinear(0, -2);
         resetParams.weight = 1.0f;
         buttonsContainer.addView(reset, resetParams);
+
+        if (MusicTabOrder.enabled()) {
+            var editMusic = new Button(new ContextThemeWrapper(getContext(), R.style.VKUIButton_Primary));
+            editMusic.setAllCaps(false);
+            editMusic.setText("Верхние вкладки музыки");
+            editMusic.setOnClickListener(v -> MusicTabOrderDialog.show(requireContext()));
+            var musicParams = LayoutUtils.createLinear(-1, -2);
+            musicParams.setMargins(dp2px(13), 0, dp2px(13), dp2px(8));
+            container.addView(editMusic, musicParams);
+        }
 
         var adapter = new CategorizedAdapter<>(manager.getSelectedTabs(), manager.getDisabledTabs(), (holder, pos) -> {
             var tab = pos <= manager.getSelectedTabs().size()

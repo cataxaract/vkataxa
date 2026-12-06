@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import com.vtosters.lite.MainActivity;
+import ru.vtosters.hooks.music.injectors.RecentCatalogHook;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +22,9 @@ public class LifecycleUtils {
             @Override // android.app.Application.ActivityLifecycleCallbacks
             public void onActivityPaused(Activity activity) {
                 activities.remove(activity);
+                if (activity instanceof MainActivity) {
+                    RecentCatalogHook.unbind(activity);
+                }
                 if (activities.isEmpty()) {
                     ru.vtosters.hooks.music.MusicBackgroundPlayback.onActivityPaused();
                 }
@@ -28,16 +32,15 @@ public class LifecycleUtils {
 
             @Override // android.app.Application.ActivityLifecycleCallbacks
             public void onActivityResumed(Activity activity) {
-                activities.add(activity);
+                if (!activities.contains(activity)) {
+                    activities.add(activity);
+                }
                 ru.vtosters.hooks.other.Preferences.applyStrictModePolicy(); // SEC-02: late main-thread policy
                 ru.vtosters.lite.music.bulk.MusicBulkController.onActivityResumed(activity); // MU-02
                 ru.vtosters.hooks.music.PlayerQueueHook.onActivityResumed(activity);
                 ru.vtosters.lite.music.smart.SmartShuffleController.get().onActivityResumed(); // MU-17
-                if (activity instanceof MainActivity && ru.vtosters.lite.core.flags.FeatureFlags.isEnabled(
-                        ru.vtosters.lite.core.flags.FeatureFlags.Flag.MUSIC_RECENT)) {
-                    ru.vtosters.lite.core.guard.HookGuard.safe("MusicRecent", () -> {
-                        ru.vtosters.lite.music.repository.MusicRepositoryImpl.get().recentPlaylists();
-                    });
+                if (activity instanceof MainActivity) {
+                    RecentCatalogHook.bind(activity);
                 }
                 ru.vtosters.hooks.music.MusicBackgroundPlayback.onActivityResumed(activity); // BG-01
             }
@@ -56,7 +59,9 @@ public class LifecycleUtils {
 
             @Override // android.app.Application.ActivityLifecycleCallbacks
             public void onActivityCreated(Activity activity, Bundle bundle) {
-                activities.add(activity);
+                if (!activities.contains(activity)) {
+                    activities.add(activity);
+                }
             }
 
             @Override // android.app.Application.ActivityLifecycleCallbacks
