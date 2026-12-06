@@ -34,6 +34,7 @@ public final class MusicBackgroundPlayback {
     private static PowerManager.WakeLock sWakeLock;
     private static WifiManager.WifiLock sWifiLock;
     private static boolean sForeground;
+    private static boolean sFallbackActive;
     private static int sConnectAttempts;
 
     private static final MediaController.Callback CALLBACK = new MediaController.Callback() {
@@ -80,12 +81,14 @@ public final class MusicBackgroundPlayback {
             synchronized (MusicBackgroundPlayback.class) {
                 sForeground = false;
             }
+            VtLog.i(TAG, "all activities paused");
             connect();
         });
     }
 
     private static synchronized void connect() {
         if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BACKGROUND_PLAYBACK)) {
+            sFallbackActive = false;
             releaseResources();
             if (sController != null) {
                 try {
@@ -106,6 +109,7 @@ public final class MusicBackgroundPlayback {
         NotificationManager manager = (NotificationManager) sApp.getSystemService(Context.NOTIFICATION_SERVICE);
         MediaSession.Token token = manager == null ? null : findToken(manager);
         if (token == null) {
+            VtLog.i(TAG, "no media token, attempts=" + sConnectAttempts);
             if (sConnectAttempts < 2) {
                 sConnectAttempts++;
                 MAIN.postDelayed(() -> HookGuard.safe(TAG, MusicBackgroundPlayback::connect), 1500L * sConnectAttempts);
@@ -116,6 +120,7 @@ public final class MusicBackgroundPlayback {
         try {
             sController = new MediaController(sApp, token);
             sController.registerCallback(CALLBACK);
+            VtLog.i(TAG, "media controller connected");
             applyState(sController.getPlaybackState());
         } catch (Throwable t) {
             VtLog.w(TAG, "media controller unavailable", t);
@@ -135,10 +140,15 @@ public final class MusicBackgroundPlayback {
 
     private static synchronized void applyState(PlaybackState state) {
         boolean playing = state != null && state.getState() == PlaybackState.STATE_PLAYING;
-        boolean fallback = playing
-                && !sForeground
-                && FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BACKGROUND_PLAYBACK)
-                && !isPlayerServiceForeground();
+        boolean enabled = FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BACKGROUND_PLAYBACK);
+        boolean serviceForeground = isPlayerServiceForeground();
+        boolean fallback = playing && !sForeground && enabled && !serviceForeground;
+        if (fallback != sFallbackActive) {
+            sFallbackActive = fallback;
+            VtLog.i(TAG, "fallback " + (fallback ? "on" : "off")
+                    + ": playing=" + playing + " background=" + !sForeground
+                    + " serviceForeground=" + serviceForeground + " flag=" + enabled);
+        }
         if (fallback) {
             acquireResources();
         } else {
@@ -148,6 +158,7 @@ public final class MusicBackgroundPlayback {
 
     private static synchronized void handleSessionDestroyed() {
         sController = null;
+        sFallbackActive = false;
         releaseResources();
     }
 
@@ -182,6 +193,11 @@ public final class MusicBackgroundPlayback {
             }
             for (StatusBarNotification notification : notifications) {
                 if (notification == null) {
+                    continue;
+                }
+                String packageName = sApp == null ? null : sApp.getPackageName();
+                if (packageName == null || !packageName.equals(notification.getPackageName())) {
+                    // Do not attach fallback locks to another player's media session.
                     continue;
                 }
                 Notification value = notification.getNotification();
