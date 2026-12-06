@@ -12,6 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import ru.vtosters.lite.core.music.MusicRepository;
+import ru.vtosters.lite.music.cache.MusicCacheImpl;
 import ru.vtosters.lite.music.cache.helpers.PlaylistHelper;
 import ru.vtosters.lite.music.cache.helpers.TracklistHelper;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
@@ -117,7 +118,7 @@ public class TracklistInjector {
         return emptyCatalog;
     }
 
-    private static JSONObject getShuffleButton() throws JSONException {
+    private static JSONObject getShuffleButton(int count) throws JSONException {
         JSONObject shuffleButton = new JSONObject();
         shuffleButton.put("id", getRandomId());
         shuffleButton.put("data_type", "action");
@@ -142,7 +143,7 @@ public class TracklistInjector {
 
         button.put("action", action);
         button.put("block_id", "shuffle");
-        button.put("ref_items_count", repo().cachedTrackCount());
+        button.put("ref_items_count", count);
         button.put("ref_layout_name", "list");
         button.put("ref_data_type", "music_audios");
 
@@ -231,6 +232,8 @@ public class TracklistInjector {
     }
 
     public static JSONObject createVirtualCatalog(List<MusicTrack> tracks) throws JSONException {
+        tracks = MusicCacheImpl.filterReady(tracks);
+
         var audiosBlock = new JSONObject()
                 .put("id", getRandomId())
                 .put("data_type", "music_audios")
@@ -250,10 +253,10 @@ public class TracklistInjector {
                     .put(getCatalogPlaylist());
         }
 
-        if (!repo().isOwnCachePlaylistEmpty()) {
+        if (!tracks.isEmpty()) {
             if (repo().hasCachedPlaylists()) blocks.put(getCatalogSeparator());
             blocks.put(getCatalogHeader(AndroidUtils.getString(R.string.cached_tracks_title)))
-                    .put(getShuffleButton())
+                    .put(getShuffleButton(tracks.size()))
                     .put(audiosBlock);
         }
 

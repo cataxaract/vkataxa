@@ -135,12 +135,12 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
         deletePlaylist(id, ownerId, account);
 
         // Delete each track from the playlist_tracks table
+        removePlaylistThumb(playlistId);
         for (MusicTrack track : tracks) {
             String trackId = track.y1();
             removeTrackFromPlaylist(playlistId, trackId, account);
-            removePlaylistThumb(playlistId);
 
-            if (!isTrackInAnyOtherPlaylist(trackId, playlistId)) {
+            if (!isTrackInAnyOtherPlaylist(trackId, playlistId, account)) {
                 MusicCacheImpl.removeTrack(trackId);
                 Log.d("Playlist", "removed " + trackId);
             }
@@ -152,13 +152,14 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
                 new String[]{playlistId, String.valueOf(account)});
     }
 
-    private boolean isTrackInAnyOtherPlaylist(String trackId, String playlistId) {
+    private boolean isTrackInAnyOtherPlaylist(String trackId, String playlistId, int account) {
         SQLiteDatabase db = getReadableDatabase();
         Cursor cursor = db.query(
                 Constants.TABLE_PLAYLIST_TRACKS,
                 null,
-                Constants.COLUMN_TRACK_ID + " = ? AND " + Constants.COLUMN_PLAYLIST_ID + " != ?",
-                new String[]{trackId, playlistId},
+                Constants.COLUMN_TRACK_ID + " = ? AND " + Constants.COLUMN_PLAYLIST_ID + " != ? AND "
+                        + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{trackId, playlistId, String.valueOf(account)},
                 null, null, null
         );
         boolean exists = cursor.getCount() > 0;
@@ -292,12 +293,12 @@ public class PlaylistCacheDb extends SQLiteOpenHelper implements AutoCloseable {
         }
     }
 
-    public boolean isTrackReferenced(String trackId) {
+    public boolean isTrackReferenced(String trackId, int account) {
         try (Cursor cursor = getReadableDatabase().query(
                 Constants.TABLE_PLAYLIST_TRACKS,
                 new String[]{Constants.COLUMN_TRACK_ID},
-                Constants.COLUMN_TRACK_ID + " = ?",
-                new String[]{trackId},
+                Constants.COLUMN_TRACK_ID + " = ? AND " + Constants.COLUMN_ACCOUNT + " = ?",
+                new String[]{trackId, String.valueOf(account)},
                 null, null, null)) {
             return cursor.moveToFirst();
         }

@@ -9,7 +9,9 @@ import java.io.File;
 import bruhcollective.itaysonlab.libvkx.client.LibVKXClient;
 import com.vk.dto.music.Playlist;
 import ru.vtosters.lite.concurrent.VTExecutors;
+import ru.vtosters.lite.core.flags.FeatureFlags;
 import ru.vtosters.lite.music.cache.MusicCacheImpl;
+import ru.vtosters.lite.music.cache.delegate.MusicCacheDbDelegate;
 import ru.vtosters.lite.music.cache.delegate.PlaylistCacheDbDelegate;
 import ru.vtosters.lite.music.interfaces.Callback;
 import ru.vtosters.lite.utils.AccountManagerUtils;
@@ -33,7 +35,13 @@ public final class TrackDownloader {
         }
         File outputFile = new File(outDir, IOUtils.getValidFileName(MusicTrackUtils.getArtists(track) + " - " + Mp3Downloader.getTitle(track)) + ".mp3");
 
-        VTExecutors.getMusicDownloadExecutor().submit(() -> new Mp3Downloader(outputFile).download(track, callback, null));
+        VTExecutors.getMusicDownloadExecutor().submit(() -> {
+            try {
+                new Mp3Downloader(outputFile).download(track, callback, null);
+            } catch (Throwable error) {
+                callback.onFailure(error);
+            }
+        });
     }
 
     public static void cacheTrack(MusicTrack track, Callback callback, Playlist playlist) {
@@ -48,9 +56,20 @@ public final class TrackDownloader {
             callback.onSuccess();
             return;
         }
+        if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_OFFLINE_READY)
+                && MusicCacheDbDelegate.isCachedTrack(AndroidUtils.getGlobalContext(), trackId)) {
+            // The DB row is older than the file validation; do not publish a second row for it.
+            MusicCacheImpl.removeTrack(trackId);
+        }
 
         File outputFile = MusicCacheStorageUtils.getTrackFile(trackId);
 
-        VTExecutors.getMusicDownloadExecutor().submit(() -> new CachedDownloader(new Mp3Downloader(outputFile)).download(track, callback, playlist));
+        VTExecutors.getMusicDownloadExecutor().submit(() -> {
+            try {
+                new CachedDownloader(new Mp3Downloader(outputFile)).download(track, callback, playlist);
+            } catch (Throwable error) {
+                callback.onFailure(error);
+            }
+        });
     }
 }

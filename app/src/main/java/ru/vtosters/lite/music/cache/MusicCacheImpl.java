@@ -5,17 +5,20 @@ import android.text.TextUtils;
 
 import com.vk.dto.music.MusicTrack;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import bruhcollective.itaysonlab.libvkx.ILibVkxService;
 import bruhcollective.itaysonlab.libvkx.client.LibVKXClient;
 import bruhcollective.itaysonlab.libvkx.client.LibVKXClientImpl;
 import com.vk.dto.music.Playlist;
+import ru.vtosters.lite.core.flags.FeatureFlags;
 import ru.vtosters.lite.music.cache.delegate.MusicCacheDbDelegate;
 import ru.vtosters.lite.music.cache.delegate.PlaylistCacheDbDelegate;
 import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.lite.utils.music.MusicCacheStorageUtils;
+import ru.vtosters.lite.utils.music.MusicCacheValidator;
 import ru.vtosters.lite.utils.music.MusicTrackUtils;
 
 public class MusicCacheImpl {
@@ -85,7 +88,32 @@ public class MusicCacheImpl {
     }
 
     public static boolean isCachedTrack(String trackId) {
-        return MusicCacheDbDelegate.isCachedTrack(AndroidUtils.getGlobalContext(), trackId);
+        if (!MusicCacheDbDelegate.isCachedTrack(AndroidUtils.getGlobalContext(), trackId)) {
+            return false;
+        }
+        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_OFFLINE_READY)) {
+            return true;
+        }
+        return MusicCacheValidator.getReadyFile(trackId) != null;
+    }
+
+    public static boolean isReadyTrack(String trackId) {
+        return MusicCacheDbDelegate.isCachedTrack(AndroidUtils.getGlobalContext(), trackId)
+                && MusicCacheValidator.getReadyFile(trackId) != null;
+    }
+
+    public static List<MusicTrack> filterReady(List<MusicTrack> tracks) {
+        if (tracks == null || !FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_OFFLINE_READY)
+                || LibVKXClient.isIntegrationEnabled()) {
+            return tracks;
+        }
+        List<MusicTrack> ready = new ArrayList<>();
+        for (MusicTrack track : tracks) {
+            if (track != null && MusicCacheValidator.getReadyFile(track.y1()) != null) {
+                ready.add(track);
+            }
+        }
+        return ready;
     }
 
     public static boolean isEmpty() {

@@ -13,6 +13,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.downloaders.AudioDownloader;
+import ru.vtosters.lite.music.cache.MusicCacheImpl;
 import ru.vtosters.lite.music.cache.helpers.PlaylistHelper;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
 import ru.vtosters.lite.utils.AccountManagerUtils;
@@ -79,7 +80,7 @@ public class PlaylistInjector {
                                 tracks.add(new MusicTrack(new JSONObject(json)));
                             }
 
-                            response.c = tracks;
+                            response.c = new ArrayList<>(MusicCacheImpl.filterReady(tracks));
                         } catch (RemoteException | JSONException e) {
                             e.fillInStackTrace();
                             response.c = new ArrayList<>();
@@ -91,10 +92,11 @@ public class PlaylistInjector {
                 }
 
                 if (isOwnCachePlaylist) {
-                    response.c = new ArrayList<>(repo().cachedTracks().get());
+                    response.c = new ArrayList<>(MusicCacheImpl.filterReady(repo().cachedTracks().get()));
                     response.b = PlaylistHelper.createCachedPlaylistMetadata();
                 } else {
-                    response.c = new ArrayList<>(repo().cachedPlaylistTracks(ownerId + "_" + id));
+                    response.c = new ArrayList<>(MusicCacheImpl.filterReady(
+                            repo().cachedPlaylistTracks(ownerId + "_" + id)));
                     response.b = repo().cachedPlaylist(ownerId + "_" + id);
                 }
 

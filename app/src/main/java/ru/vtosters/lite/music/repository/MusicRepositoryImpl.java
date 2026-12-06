@@ -603,7 +603,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
 
     @Override
     public void removeCachedTrack(String trackId) {
-        ensureAccount();
+        int account = ensureAccount();
         if (trackId == null || trackId.isEmpty()) {
             return;
         }
@@ -612,7 +612,7 @@ public final class MusicRepositoryImpl implements MusicRepository {
             PlaylistCacheDbDelegate.removeTrackFromPlaylist(
                     AndroidUtils.getGlobalContext(), ownCache, trackId);
             if (!PlaylistCacheDbDelegate.isTrackReferenced(
-                    AndroidUtils.getGlobalContext(), trackId)) {
+                    AndroidUtils.getGlobalContext(), trackId, account)) {
                 MusicCacheImpl.removeTrack(trackId);
             }
         } catch (Throwable t) {

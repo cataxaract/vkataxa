@@ -74,7 +74,8 @@ public class AudioDownloader {
 
         if (PlaylistCacheDbDelegate.isTrackInPlaylist(context, ownCache, trackId)) {
             PlaylistCacheDbDelegate.removeTrackFromPlaylist(context, ownCache, trackId);
-            if (!PlaylistCacheDbDelegate.isTrackReferenced(context, trackId)) {
+            if (!PlaylistCacheDbDelegate.isTrackReferenced(
+                    context, trackId, AccountManagerUtils.getUserId())) {
                 MusicCacheImpl.removeTrack(trackId);
             }
             AndroidUtils.sendToast(AndroidUtils.getString("audio_deleted_from_cache"));

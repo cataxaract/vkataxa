@@ -9,8 +9,7 @@ import ru.vtosters.lite.music.interfaces.Callback;
 import java.io.File;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import java8.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class PlaylistDownloader {
     public static void downloadPlaylist(List<MusicTrack> playlist, String playlistName, String path, Callback callback) {
@@ -18,50 +17,79 @@ public class PlaylistDownloader {
         if (!outDir.exists())
             if (outDir.mkdirs()) Log.v("PlaylistDownloader", "Directory created");
             else Log.e("PlaylistDownloader", "Directory creation failed");
-        Callback delegate = new ProgressCallback(callback);
-        CompletableFuture.allOf(playlist
-                .stream()
-                .map(x -> {
-                    Callback.CompletableFutureCallback d = new
-                            Callback.CompletableFutureCallback(delegate);
-                    TrackDownloader.downloadTrack(x, path, d);
-                    return d;
-                })
-                .toArray(CompletableFuture[]::new));
+        start(playlist, callback, false, null, path);
     }
 
     public static void cachePlaylist(List<MusicTrack> playlist, Callback callback, Playlist playlistId) {
-        Callback delegate = new ProgressCallback(callback);
-        CompletableFuture.allOf(playlist
-                .stream()
-                .map(x -> {
-                    Callback.CompletableFutureCallback d = new Callback.CompletableFutureCallback(delegate);
-                    TrackDownloader.cacheTrack(x, d, playlistId);
-                    return d;
-                })
-                .toArray(CompletableFuture[]::new));
+        start(playlist, callback, true, playlistId, null);
     }
 
-    public static final class ProgressCallback implements Callback {
-        private final AtomicInteger progress = new AtomicInteger();
-        private final Callback origin;
+    private static void start(List<MusicTrack> playlist, Callback callback, boolean cache,
+                              Playlist playlistId, String path) {
+        if (playlist == null || playlist.isEmpty()) {
+            callback.onSuccess();
+            return;
+        }
+        Callback delegate = new AggregateCallback(playlist.size(), callback);
+        for (MusicTrack track : playlist) {
+            Callback.CompletableFutureCallback future = new Callback.CompletableFutureCallback(delegate);
+            if (cache) {
+                TrackDownloader.cacheTrack(track, future, playlistId);
+            } else {
+                TrackDownloader.downloadTrack(track, path, future);
+            }
+        }
+    }
 
-        public ProgressCallback(Callback origin) {
+    public static final class AggregateCallback implements Callback {
+        private final int total;
+        private final Callback origin;
+        private final AtomicInteger completed = new AtomicInteger();
+        private final AtomicReference<Throwable> firstError = new AtomicReference<>();
+        private final AtomicInteger finished = new AtomicInteger();
+
+        public AggregateCallback(int total, Callback origin) {
+            this.total = total;
             this.origin = origin;
         }
 
-        @Override public void onProgress(int progress) {}
+        @Override
+        public void onProgress(int progress) {
+        }
 
         @Override
         public void onSuccess() {
-            origin.onProgress(progress.incrementAndGet());
+            int done = completed.incrementAndGet();
+            if (done < total) {
+                origin.onProgress(done);
+            }
+            finish(done);
         }
 
         @Override
-        public void onFailure(Throwable e) {
-            origin.onFailure(e);
+        public void onFailure(Throwable error) {
+            firstError.compareAndSet(null, error);
+            int done = completed.incrementAndGet();
+            if (done < total) {
+                origin.onProgress(done);
+            }
+            finish(done);
         }
 
-        @Override public void onSizeReceived(long size, long header) {}
+        private void finish(int done) {
+            if (done != total || !finished.compareAndSet(0, 1)) {
+                return;
+            }
+            Throwable error = firstError.get();
+            if (error == null) {
+                origin.onSuccess();
+            } else {
+                origin.onFailure(error);
+            }
+        }
+
+        @Override
+        public void onSizeReceived(long size, long header) {
+        }
     }
 }

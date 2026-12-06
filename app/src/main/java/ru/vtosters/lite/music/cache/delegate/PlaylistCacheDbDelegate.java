@@ -165,9 +165,9 @@ public class PlaylistCacheDbDelegate {
         }
     }
 
-    public static boolean isTrackReferenced(Context context, String trackId) {
+    public static boolean isTrackReferenced(Context context, String trackId, int account) {
         try (var db = connectToDb(context)) {
-            return db.isTrackReferenced(trackId);
+            return db.isTrackReferenced(trackId, account);
         }
     }
 
