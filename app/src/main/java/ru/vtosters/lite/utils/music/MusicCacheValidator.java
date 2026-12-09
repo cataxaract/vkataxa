@@ -27,10 +27,10 @@ public final class MusicCacheValidator {
         File legacy = parent == null ? null : new File(parent, "track_old.mp3");
         if (isReady(legacy)) {
             if (legacy.renameTo(file) || isReady(file)) {
-                VtLog.i(TAG, "recovered legacy tagged file for " + trackId);
+                VtLog.i(TAG, "recovered legacy tagged file");
                 return file;
             }
-            VtLog.w(TAG, "cannot recover legacy file for " + trackId);
+            VtLog.w(TAG, "cannot recover legacy tagged file");
         }
         return null;
     }

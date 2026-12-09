@@ -24,10 +24,9 @@ public class MusicCacheFilesHook {
             }
             File ready = MusicCacheValidator.getReadyFile(trackId);
             if (ready != null) {
-                VtLog.i(TAG, "offline hit " + trackId);
-                return ready;
+                VtLog.i(TAG, "offline hit");
             }
-            return MusicCacheStorageUtils.getTrackFile(trackId);
+            return ready;
         });
     }
 
