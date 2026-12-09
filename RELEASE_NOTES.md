@@ -1,3 +1,43 @@
+## v1.2.0
+
+### Added
+- Music home sections (UI-MU-10, `music_home_sections`, on by default): the native Music home gets "Мои плейлисты" (own playlists, most recently played first), "Рекомендации" and "Новая музыка специально для тебя" (built from tracks played for at least 10 seconds); the existing "Недавнее" (`music_recent`) is placed by the same editor. Sections are reordered and hidden in Settings → Music → "Разделы Главной" or in the dock-bar editor, saved per account and reset to the native order; newly discovered native titles are added to the list on the next open.
+- Upper music tab visibility (UI-MU-09 follow-up, `music_tab_order`): the dock-bar editor and Music settings keep the saved tab order, allow moving tabs and hiding/showing them, refuse to hide the last visible tab, and reset both order and visibility. Drag handles and "Переместить выше/ниже", "Изменить видимость" accessibility actions are available.
+- Cached playlist playback: cached playlists now show "Слушать" and "Перемешать" in the header and start the current playlist through the existing player presenter; no second service or queue is created.
+- Import result dialog: after CSV/local imports the screen shows the target, added this run, already present, not found and add errors, lists up to 100 not-found tracks, marks a partially read CSV, and opens the VK playlist or "Моя музыка". The local target uses the actual VK playlist name.
+- Dedupe screen refinements: search/delete actions moved to a fixed footer ("Удалить выбранные · N"), source filters grouped in a panel, duration and ID shown in one line, protected exact duplicates explained, and deletion blocked after an incomplete scan.
+
+### Changed
+- Direct Spotify import was removed: the OAuth/Premium screen, Spotify Java API client, encrypted token store and playlist picker are gone. Import now supports only CSV (Exportify/GDPR) and local files, and Spotify Premium is no longer needed or used. Saved CSV/local paused jobs are preserved; a saved non-CSV Spotify job now asks to choose a CSV and an existing playlist.
+- The import screen is rebuilt as a settings-style page with separate "CSV-плейлист" and "Локальные файлы" panels, a "Продолжить импорт" row, linked CSV playlists with a "⋯" menu and the hourly add-budget row. Dialogs follow the VKataxa dark/light theme (BUG-60).
+- Smart shuffle now plans 15 source tracks ahead: it reads the playlist context (up to 2,000 tracks), takes up to three artist-diverse seeds, fills a shared candidate pool, moves/removes planned inserts when the queue changes, marks planned anchors in "Далее" and inserted tracks on the cover. The 50-inserts/session cap remains, candidate requests are capped at 12 batches, and VK 6/9/14 still stop the session without retries.
+- Local import to a playlist treats a confident title/artist/duration match in the target as already present even when the VK UID differs; tracks added during matching are no longer counted twice as skipped.
+- Music settings regrouped into "Воспроизведение и рекомендации", "Интерфейс и вкладки", "Импорт и поиск повторов", "Офлайн и кэш", MP3 and integrations; the import entry is now "Импорт музыки".
+- With `music_offline_ready`, the cache hook returns only a validated READY file and never falls back to the raw cache path after a failed check; track IDs were removed from validator and offline-hit logs.
+- `VkPlaylistApi` now exposes account-scoped user playlist and playlist-track reads for smart shuffle and import; the unused `SPOTIFY_SYNC`, `SPOTIFY_VPN` and `MAX_USERBOT` flags were removed.
+
+### Fixed
+- The seek bar no longer shows the thumb at the end and "−0:00" when the native player has no usable duration: the metadata duration is used, remaining time is recalculated, and seeking is disabled with a clear accessibility label. The compact mini-player progress uses the same values.
+- Music home: catalog `music_recommended_playlists` blocks are converted into a normal playlist carousel instead of being dropped with their header, and `header_extended` blocks with only `top_title` keep the title. Empty recent history still adds no header or cards.
+- When bulk selection is off, tapping a playlist row without a native click handler plays the track again; the selection indicator no longer covers the title and is drawn as a rounded square.
+- The playlist smart-shuffle control no longer overlaps "Слушать"/native header actions; the action row is laid out with the control and restored when the mode is disabled.
+- The dedupe delete action stays in the footer after a rescan, shows the selected count and hides for a partial report; the status is scrolled into view after search or deletion.
+- Local import no longer fails with "Не найдено ни одного трека" when matching finds nothing; the result is shown with 0 added.
+
+### Verified
+- `:app:compileDevJavaWithJavac --offline` EXIT=0.
+- `buildVTLDev --offline` BUILD SUCCESSFUL in 56 s; APK is 80,106,145 bytes, zipaligned and signed with the existing debug certificate (`apksigner verify` EXIT=0).
+- Earlier feature checks remain in `FEATURES.md` (UI-MU-09 tab order, UI-MU-06 seek bar, BUG-64 import screen, MU-20 CSV runs). This exact APK was not installed on a device in the release step.
+
+### Known limitations
+- `music_home_sections` is on by default, but its sections/editor were not device-verified for this build (light theme, large font, TalkBack, account switch). The editor learns native section titles when the home opens; unknown blocks stay in their native place.
+- `music_recent` remains off by default; "Недавнее" is added to the home editor only with that flag. `music_tab_order`, `music_smart_shuffle`, `spotify_csv_sync`, `music_offline_ready`, `music_background_playback` and `music_compact_mini_player` also remain off by default.
+- Smart shuffle is limited to the read playlist (2,000 tracks), 50 inserts per session and 12 candidate batches; planned marks are visual and an insert may be skipped if recommendations run out or the queue changes. TalkBack and the stop reason still need device acceptance.
+- Direct Spotify OAuth import is no longer available; CSV must be exported by the user. A saved non-CSV Spotify job cannot resume without choosing a CSV and an existing playlist.
+- VK captcha (error 14) still blocks large imports, and VK may return `image_not_supported` without a solvable image; the full 755-row CSV run is unfinished.
+- The large cached-catalog "Перемешать все" still fails with `FAILED BINDER TRANSACTION` and needs queue paging/trimming. Dedupe deletion remains user-driven and irreversible; destructive acceptance and light/large-font/TalkBack passes are partial.
+- APK metadata remains VK 5.56.1 (4839); the mod release is 1.2.0.
+
 ## v1.1.8
 
 ### Added
