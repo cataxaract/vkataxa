@@ -14,7 +14,8 @@ import com.vtosters.lite.audio.SmartShuffleListenerBridge;
 import com.vtosters.lite.audio.player.SmartShuffleQueueBridge;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.lang.ref.WeakReference;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -29,6 +30,8 @@ import ru.vtosters.lite.core.flags.FeatureFlags;
 import ru.vtosters.lite.core.log.VtLog;
 import ru.vtosters.lite.core.net.RateLimiter;
 import ru.vtosters.lite.utils.AccountManagerUtils;
+import ru.vtosters.lite.music.spotify.VkPlaylistApi;
+import ru.vtosters.lite.utils.music.MusicTrackUtils;
 
 /**
  * MU-17 technical core: listens to the current VK player queue and, in smart mode, inserts
@@ -55,15 +58,25 @@ public final class SmartShuffleController extends PlayerListener.a {
     private boolean removing;
     private int account;
     private int interval = SmartShuffleSettings.DEFAULT_INTERVAL;
-    private int sourceSinceInsert;
+    private static final int MAX_BATCHES = 12;
+    private final Map<String, MusicTrack> pool = new LinkedHashMap<>();
+    private final Set<String> playlistTrackIds = new HashSet<>();
+    private final Set<String> sourceUuids = new HashSet<>();
+    private final Set<String> usedSeeds = new HashSet<>();
+    private List<MusicTrack> playlistSeeds = Collections.emptyList();
+    private String sourceContext;
+    private int phase = -1;
+    private int batches;
+    private boolean playlistRead;
     private int insertedCount;
     private int maxInserts;
     private int failures;
-    private int generation;
+    private volatile int generation;
     private String lastTrackUuid;
-    private String pendingTrackUuid;
     private String stopReason;
     private WeakReference<Runnable> stopListener = new WeakReference<>(null);
+    private WeakReference<Runnable> marksListener = new WeakReference<>(null);
+    private Set<String> plannedAnchors = Collections.emptySet();
 
     private SmartShuffleController() {
     }
@@ -157,12 +170,10 @@ public final class SmartShuffleController extends PlayerListener.a {
         insertedUuids.clear();
         insertedTrackIds.clear();
         seenCandidateIds.clear();
-        // The current track starts the first recommendation request; later inserts use the interval.
-        sourceSinceInsert = interval - 1;
+        resetPlan();
         insertedCount = 0;
         failures = 0;
         pending = false;
-        pendingTrackUuid = null;
         stopped = false;
         stopReason = null;
         inserting = false;
@@ -188,7 +199,7 @@ public final class SmartShuffleController extends PlayerListener.a {
         }
         active = false;
         pending = false;
-        pendingTrackUuid = null;
+        updateMarks(Collections.emptyList());
         stopped = true;
         generation++;
         if (account == AccountManagerUtils.getUserId()) {
@@ -225,6 +236,20 @@ public final class SmartShuffleController extends PlayerListener.a {
         return uuid != null && insertedUuids.contains(uuid);
     }
 
+    public Set<String> plannedRecommendationAnchors() {
+        return plannedAnchors;
+    }
+
+    public void setMarksListener(Runnable listener) {
+        marksListener = new WeakReference<>(listener);
+    }
+
+    private void updateMarks(List<String> anchors) {
+        plannedAnchors = Collections.unmodifiableSet(new HashSet<>(anchors));
+        Runnable listener = marksListener.get();
+        if (listener != null) listener.run();
+    }
+
     @Override
     public void a(PlayState state, TrackInfo info) {
         main.post(this::handleTrack);
@@ -247,7 +272,7 @@ public final class SmartShuffleController extends PlayerListener.a {
                 if (active && !SmartShuffleQueueBridge.isShuffled()) {
                     deactivate();
                 } else {
-                    refreshSourceIds();
+                    updatePlan();
                 }
             });
         }
@@ -268,7 +293,7 @@ public final class SmartShuffleController extends PlayerListener.a {
             VtLog.w(TAG, "account changed: stopping smart shuffle");
             active = false;
             pending = false;
-            pendingTrackUuid = null;
+            updateMarks(Collections.emptyList());
             stopped = true;
             generation++;
             insertedUuids.clear();
@@ -290,173 +315,255 @@ public final class SmartShuffleController extends PlayerListener.a {
             return;
         }
         lastTrackUuid = uuid;
-        if (pending && !Objects.equals(pendingTrackUuid, uuid)) {
-            // The answer was requested for the previous track. Do not insert it after a manual
-            // skip: invalidate the request and wait for the next interval instead of retrying.
-            cancelPendingRequest();
-        }
-        if (uuid != null && insertedUuids.contains(uuid)) {
-            return;
-        }
-        sourceSinceInsert++;
-        maybeRequest(current.t1(), uuid);
+        updatePlan();
     }
 
-    private void cancelPendingRequest() {
-        pending = false;
-        pendingTrackUuid = null;
-        sourceSinceInsert = 0;
-        generation++;
-        VtLog.i(TAG, "late recommendation invalidated: track changed");
+    private void resetPlan() {
+        pool.clear();
+        playlistTrackIds.clear();
+        sourceUuids.clear();
+        usedSeeds.clear();
+        playlistSeeds = Collections.emptyList();
+        sourceContext = null;
+        phase = -1;
+        batches = 0;
+        playlistRead = false;
     }
 
-    private void maybeRequest(MusicTrack current, String currentUuid) {
-        if (!SmartShufflePlanner.shouldRequest(sourceSinceInsert, interval, pending, stopped,
-                insertedCount, maxInserts)) {
-            return;
+    private void updatePlan() {
+        if (!active || stopped || inserting || removing || account != AccountManagerUtils.getUserId()) return;
+        PlayerTrack current = SmartShuffleQueueBridge.current();
+        if (current == null || current.v1() == null) return;
+        List<PlayerTrack> queue = SmartShuffleQueueBridge.queue();
+        var player = SmartShuffleQueueBridge.player();
+        String context = player == null || player.j() == null ? "" : player.j().u1();
+        // VK can update the launch context while keeping the same playback queue.
+        // Track UUIDs identify an actual replacement of the source.
+        if (!sourceUuids.isEmpty()
+                && queue.stream().noneMatch(track -> track != null && sourceUuids.contains(track.v1()))) {
+            generation++;
+            pending = false;
+            removeFutureInsertions();
+            resetPlan();
+            insertedUuids.clear();
+            insertedTrackIds.clear();
+            seenCandidateIds.clear();
+            insertedCount = 0;
+            failures = 0;
+            queue = SmartShuffleQueueBridge.queue();
         }
-        MusicTrack seed = seedFor(current);
-        if (seed == null) {
-            sourceSinceInsert = 0;
-            return;
-        }
-        pending = true;
-        pendingTrackUuid = currentUuid;
-        final int requestGeneration = ++generation;
-        executor.execute(() -> {
-            try {
-                List<MusicTrack> candidates = recommendations.load(seed);
-                main.post(() -> onCandidates(requestGeneration, candidates));
-            } catch (RateLimiter.CaptchaRequiredException error) {
-                main.post(() -> onFailure(requestGeneration, true, error));
-            } catch (VKApiExecutionException error) {
-                boolean stop = RateLimiter.isCaptcha(error.d())
-                        || RateLimiter.isFloodLike(error.d());
-                main.post(() -> onFailure(requestGeneration, stop, error));
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                main.post(() -> onFailure(requestGeneration, true, error));
-            } catch (Throwable error) {
-                main.post(() -> onFailure(requestGeneration, false, error));
+        if (sourceContext == null || sourceContext.isEmpty()) sourceContext = context;
+        List<String> source = new ArrayList<>();
+        List<MusicTrack> seeds = new ArrayList<>();
+        List<String> future = new ArrayList<>();
+        boolean reachedCurrent = false;
+        int first = -1;
+        sourceUuids.clear();
+        sourceTrackIds.clear();
+        sourceTrackIds.addAll(playlistTrackIds);
+        for (PlayerTrack entry : queue) {
+            if (entry == null || entry.t1() == null || entry.v1() == null) continue;
+            String uuid = entry.v1();
+            if (insertedUuids.contains(uuid)) {
+                if (reachedCurrent) future.add(uuid);
+                if (uuid.equals(current.v1())) {
+                    reachedCurrent = true;
+                    first = source.size();
+                }
+            } else {
+                if (uuid.equals(current.v1())) {
+                    reachedCurrent = true;
+                    first = source.size();
+                }
+                source.add(uuid);
+                seeds.add(entry.t1());
+                sourceUuids.add(uuid);
+                sourceTrackIds.add(entry.t1().y1());
             }
-        });
+        }
+        if (first < 0 || source.isEmpty()) return;
+        if (phase < 0) phase = first % interval;
+        maxInserts = SmartShufflePlanner.maxInserts(sourceTrackIds.size());
+        List<String> anchors = SmartShufflePlanner.anchors(source, first, phase, interval);
+        reconcile(current.v1(), anchors, future);
+        int missing = anchors.size() - future.size();
+        if (missing > 0 && !pending && insertedCount < maxInserts && batches < MAX_BATCHES) {
+            requestCandidates(seeds);
+        }
+        updateMarks(pending && missing > 0
+                ? anchors.subList(future.size(), anchors.size()) : Collections.emptyList());
     }
 
-    private MusicTrack seedFor(MusicTrack current) {
-        if (current != null && current.y1() != null && !current.y1().isEmpty()) {
-            return current;
-        }
-        for (PlayerTrack track : SmartShuffleQueueBridge.queue()) {
-            if (track == null || track.t1() == null) {
-                continue;
+    private void reconcile(String current, List<String> anchors, List<String> future) {
+        int beforeCount = insertedCount;
+        inserting = true;
+        try {
+            for (int i = future.size() - 1; i >= anchors.size(); i--) {
+                SmartShuffleQueueBridge.remove(future.remove(i));
             }
-            MusicTrack candidate = track.t1();
-            if (!insertedUuids.contains(track.v1())
-                    && candidate.y1() != null && !candidate.y1().isEmpty()) {
-                return candidate;
+            for (int i = 0; i < anchors.size(); i++) {
+                String anchor = anchors.get(i);
+                if (i < future.size()) {
+                    if (!moveAfter(future.get(i), anchor, current)) return;
+                    continue;
+                }
+                if (insertedCount >= maxInserts) return;
+                MusicTrack entry = takeCandidate();
+                if (entry == null) return;
+                List<PlayerTrack> before = SmartShuffleQueueBridge.queue();
+                if (!SmartShuffleQueueBridge.insertAfterCurrent(entry)) return;
+                String uuid = findInsertedUuid(before, SmartShuffleQueueBridge.queue(), entry.y1());
+                if (uuid == null) return;
+                insertedUuids.add(uuid);
+                if (!moveAfter(uuid, anchor, current)) {
+                    SmartShuffleQueueBridge.remove(uuid);
+                    return;
+                }
+                future.add(uuid);
+                insertedTrackIds.add(entry.y1());
+                seenCandidateIds.add(entry.y1());
+                insertedCount++;
+            }
+        } finally {
+            inserting = false;
+            if (insertedCount != beforeCount) {
+                VtLog.i(TAG, "planned recommendations: added=" + (insertedCount - beforeCount)
+                        + ", horizon=" + SmartShufflePlanner.LOOKAHEAD);
+            }
+        }
+    }
+
+    private MusicTrack takeCandidate() {
+        var entries = pool.entrySet().iterator();
+        while (entries.hasNext()) {
+            var entry = entries.next();
+            entries.remove();
+            if (!sourceTrackIds.contains(entry.getKey()) && !seenCandidateIds.contains(entry.getKey())) {
+                return entry.getValue();
             }
         }
         return null;
     }
 
-    private void onCandidates(int requestGeneration, List<MusicTrack> candidates) {
-        if (requestGeneration != generation || !active || !pending) {
-            return;
+    private static int queueIndex(List<PlayerTrack> queue, String uuid) {
+        for (int i = 0; i < queue.size(); i++) {
+            if (queue.get(i) != null && uuid.equals(queue.get(i).v1())) return i;
         }
+        return -1;
+    }
+
+    private static boolean moveAfter(String uuid, String anchor, String current) {
+        List<PlayerTrack> queue = SmartShuffleQueueBridge.queue();
+        int from = queueIndex(queue, uuid);
+        int after = queueIndex(queue, anchor);
+        if (from < 0 || after < 0) return false;
+        if (from == after + 1) return true;
+        int target = from < after ? after : after + 1;
+        return target < queue.size() && SmartShuffleQueueBridge.move(uuid, queue.get(target).v1(), current);
+    }
+
+    private void requestCandidates(List<MusicTrack> queueSeeds) {
+        pending = true;
+        batches++;
+        final int requestGeneration = generation;
+        final int requestAccount = account;
+        final String context = sourceContext;
+        final boolean readPlaylist = !playlistRead;
+        final List<MusicTrack> cachedSeeds = playlistSeeds.isEmpty() ? queueSeeds : playlistSeeds;
+        final Set<String> alreadyUsed = new HashSet<>(usedSeeds);
+        playlistRead = true;
+        executor.execute(() -> {
+            try {
+                List<MusicTrack> full = readPlaylist ? loadSourcePlaylist(requestAccount, context)
+                        : Collections.emptyList();
+                List<MusicTrack> seeds = contextualSeeds(full.isEmpty() ? cachedSeeds : full, alreadyUsed);
+                List<List<MusicTrack>> responses = new ArrayList<>();
+                for (MusicTrack seed : seeds) {
+                    if (AccountManagerUtils.getUserId() != requestAccount || requestGeneration != generation) return;
+                    responses.add(recommendations.load(seed));
+                }
+                main.post(() -> onCandidates(requestGeneration, full, seeds, responses));
+            } catch (RateLimiter.CaptchaRequiredException error) {
+                main.post(() -> onFailure(requestGeneration, true, error));
+            } catch (VKApiExecutionException error) {
+                boolean stop = RateLimiter.isCaptcha(error.d()) || RateLimiter.isFloodLike(error.d());
+                main.post(() -> onFailure(requestGeneration, stop, error));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                main.post(() -> onFailure(requestGeneration, true, error));
+            } catch (Exception error) {
+                main.post(() -> onFailure(requestGeneration, false, error));
+            }
+        });
+    }
+
+    private static List<MusicTrack> loadSourcePlaylist(int account, String context) throws Exception {
+        if (context == null || !context.matches("-?[0-9]+_[1-9][0-9]*")) return Collections.emptyList();
+        String[] parts = context.split("_", 2);
+        try {
+            return VkPlaylistApi.getPlaylistTracks(account, Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+        } catch (VKApiExecutionException error) {
+            if (RateLimiter.isCaptcha(error.d()) || RateLimiter.isFloodLike(error.d())) throw error;
+            return Collections.emptyList();
+        }
+    }
+
+    private static List<MusicTrack> contextualSeeds(List<MusicTrack> source, Set<String> used) {
+        List<MusicTrack> result = new ArrayList<>();
+        Set<String> artists = new HashSet<>();
+        if (source.isEmpty()) return result;
+        for (int offset = 0; offset < source.size() && result.size() < 3; offset++) {
+            for (int group = 0; group < 3 && result.size() < 3; group++) {
+                int start = group * source.size() / 3;
+                int end = (group + 1) * source.size() / 3;
+                if (start + offset >= end) continue;
+                MusicTrack track = source.get(start + offset);
+                if (track != null && track.y1() != null && !track.y1().isEmpty() && !used.contains(track.y1())
+                        && artists.add(MusicTrackUtils.getArtists(track))) result.add(track);
+            }
+        }
+        return result;
+    }
+
+    private void onCandidates(int requestGeneration, List<MusicTrack> full, List<MusicTrack> seeds,
+                              List<List<MusicTrack>> responses) {
+        if (requestGeneration != generation || !active || !pending) return;
+        pending = false;
+        updateMarks(Collections.emptyList());
         if (account != AccountManagerUtils.getUserId() || !SmartShuffleQueueBridge.isShuffled()) {
             deactivate();
             return;
         }
-        PlayerTrack current = SmartShuffleQueueBridge.current();
-        String currentUuid = current == null ? null : current.v1();
-        if (!Objects.equals(pendingTrackUuid, currentUuid)) {
-            // Defensive check for a queue change that was not observed as a track event yet.
-            pending = false;
-            pendingTrackUuid = null;
-            sourceSinceInsert = 0;
-            VtLog.i(TAG, "late recommendation discarded: current track changed");
-            return;
-        }
-        pending = false;
-        pendingTrackUuid = null;
-        if (stopped) {
-            return;
-        }
-
-        Map<String, MusicTrack> byId = new HashMap<>();
-        List<String> ids = new ArrayList<>();
-        if (candidates != null) {
-            for (MusicTrack track : candidates) {
-                if (track == null || track.y1() == null || track.y1().isEmpty()) {
-                    continue;
-                }
-                String id = track.y1();
-                if (!byId.containsKey(id)) {
-                    byId.put(id, track);
-                    ids.add(id);
-                }
+        if (!full.isEmpty()) playlistSeeds = full;
+        for (MusicTrack seed : seeds) usedSeeds.add(seed.y1());
+        for (MusicTrack track : full) if (track != null) playlistTrackIds.add(track.y1());
+        sourceTrackIds.addAll(playlistTrackIds);
+        int largest = 0;
+        for (List<MusicTrack> response : responses) largest = Math.max(largest, response.size());
+        for (int i = 0; i < largest; i++) {
+            for (List<MusicTrack> response : responses) {
+                if (i >= response.size()) continue;
+                MusicTrack track = response.get(i);
+                String id = track == null ? null : track.y1();
+                if (id != null && !id.isEmpty() && !track.D1()
+                        && !sourceTrackIds.contains(id) && !seenCandidateIds.contains(id)) pool.putIfAbsent(id, track);
             }
         }
-        Set<String> excluded = new HashSet<>(sourceTrackIds);
-        excluded.addAll(insertedTrackIds);
-        List<String> picked = SmartShufflePlanner.pickCandidateIds(ids, excluded,
-                seenCandidateIds, 1);
-        if (picked.isEmpty()) {
-            onNoCandidates();
+        if (seeds.isEmpty()) return;
+        if (pool.isEmpty()) {
+            if (++failures >= 2) stopRecommendations("Умное перемешивание остановлено: нет новых рекомендаций");
             return;
         }
-        String id = picked.get(0);
-        MusicTrack candidate = byId.get(id);
-        if (candidate == null) {
-            onNoCandidates();
-            return;
-        }
-
-        List<PlayerTrack> before = SmartShuffleQueueBridge.queue();
-        boolean inserted;
-        inserting = true;
-        try {
-            inserted = SmartShuffleQueueBridge.insertAfterCurrent(candidate);
-        } finally {
-            inserting = false;
-        }
-        if (!inserted) {
-            onFailure(requestGeneration, false, null);
-            return;
-        }
-
-        List<PlayerTrack> after = SmartShuffleQueueBridge.queue();
-        String uuid = findInsertedUuid(before, after, id);
-        if (uuid != null) {
-            insertedUuids.add(uuid);
-        } else {
-            VtLog.w(TAG, "inserted recommendation but uuid not found: " + id);
-        }
-        insertedTrackIds.add(id);
-        seenCandidateIds.add(id);
-        insertedCount++;
         failures = 0;
-        sourceSinceInsert = 0;
-        VtLog.i(TAG, "inserted recommendation after source track");
+        updatePlan();
     }
-
-    private void onNoCandidates() {
-        failures++;
-        sourceSinceInsert = 0;
-        if (failures >= 2) {
-            stopRecommendations("Умное перемешивание остановлено: нет новых рекомендаций");
-            VtLog.w(TAG, "no candidates twice: smart shuffle stopped");
-        }
-    }
-
     private void onFailure(int requestGeneration, boolean stop, Throwable error) {
         if (requestGeneration != generation) {
             return;
         }
         pending = false;
-        pendingTrackUuid = null;
+        updateMarks(Collections.emptyList());
         failures++;
-        sourceSinceInsert = 0;
         if (stop || failures >= 2) {
             String reason = "Умное перемешивание остановлено: не удалось получить рекомендации";
             if (error instanceof RateLimiter.CaptchaRequiredException
@@ -537,11 +644,6 @@ public final class SmartShuffleController extends PlayerListener.a {
                 continue;
             }
             if (track.t1() != null && trackId.equals(track.t1().y1())) {
-                return track.v1();
-            }
-        }
-        for (PlayerTrack track : after) {
-            if (track != null && track.v1() != null && !oldUuids.contains(track.v1())) {
                 return track.v1();
             }
         }

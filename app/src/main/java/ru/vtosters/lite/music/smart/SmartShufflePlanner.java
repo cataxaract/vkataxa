@@ -12,8 +12,18 @@ import java.util.Set;
  */
 public final class SmartShufflePlanner {
     public static final int MAX_SESSION_INSERTS = 50;
+    public static final int LOOKAHEAD = 15;
 
     private SmartShufflePlanner() {
+    }
+
+    static List<String> anchors(List<String> source, int first, int phase, int interval) {
+        List<String> result = new ArrayList<>();
+        int end = Math.min(source.size(), first + LOOKAHEAD);
+        for (int i = first; i < end; i++) {
+            if (i % interval == phase) result.add(source.get(i));
+        }
+        return result;
     }
 
     public static boolean shouldRequest(int sourceSinceInsert, int interval, boolean pending,
