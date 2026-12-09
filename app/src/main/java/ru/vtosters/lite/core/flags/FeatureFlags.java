@@ -27,17 +27,14 @@ public final class FeatureFlags {
     public enum Flag {
         ANTI_DELETE("anti_delete", false, "Удалённые при закрытом VK", 0),
         PINNED_CHATS("pinned_chats", false, "Закреплённые чаты: баг исчезновения + функция", 0),
-        MAX_USERBOT("max_userbot", false, "MAX: чтение выбранных чатов (read-only)", 0),
         MUSIC_LIKE("music_like", false, "Лайк в один клик и состояние «сохранено»", 0),
         MUSIC_BULK("music_bulk", false, "Музыка: мультивыбор и массовые операции", 0),
         MUSIC_PLAYLIST_REMOVE_ITEM("music_playlist_remove_item", false, "Музыка: удаление треков из плейлиста", 0),
         MUSIC_NAV("music_nav", false, "«Моя волна»/«Главная» с любой страницы музыки", 0),
         ARTIST_LATEST("artist_latest", false, "Последние треки на странице артиста", 0),
         LOCAL_IMPORT("local_import", false, "Импорт треков из локальной папки", 0),
-        SPOTIFY_SYNC("spotify_sync", false, "Spotify → VK: добавление найденных треков", 0),
         SPOTIFY_CSV_SYNC("spotify_csv_sync", false, "Spotify CSV → VK: add-only синхронизация", 0),
         IMPORT_QUEUE("import_queue", false, "Импорт без капчи: дедуп и очередь", 0),
-        SPOTIFY_VPN("spotify_vpn", false, "Exportify: обработка 403/без VPN", 0),
         IMPORT_UI("import_ui", false, "Импорт: выбор и фильтр треков перед импортом", 0),
         MUSIC_SORT("music_sort", true, "Сортировка и управление музыкой", 0),
         MUSIC_DEDUPE("music_dedupe", true, "Музыка: поиск повторов в «Моей музыке» и плейлистах", 0),
@@ -48,6 +45,7 @@ public final class FeatureFlags {
         MUSIC_OFFLINE_READY("music_offline_ready", false, "Музыка: достоверный READY и офлайн-плейбек", 0),
         MUSIC_HIDE_EDITORIAL("music_hide_editorial", false, "Музыка: скрыть «Собрано редакцией»", 0),
         MUSIC_RECENT("music_recent", false, "Музыка: раздел «Недавнее»", 0),
+        MUSIC_HOME_SECTIONS("music_home_sections", true, "Музыка: разделы Главной", 0),
         MUSIC_TAB_ORDER("music_tab_order", false, "Музыка: порядок верхних вкладок", 0);
 
         public final String key;

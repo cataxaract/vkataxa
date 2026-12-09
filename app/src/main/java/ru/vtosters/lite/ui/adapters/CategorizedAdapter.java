@@ -38,6 +38,7 @@ public class CategorizedAdapter<T> extends RecyclerView.Adapter<CategorizedAdapt
     private final List<T> mUnmovedItems;
     private final List<T> mExceptions = new ArrayList<>();
     private final IViewHolderBinder mBinder;
+    private final boolean mReorderOnly;
 
     // Min and max counts
     private int mMinSelectedItems = -1;
@@ -45,9 +46,14 @@ public class CategorizedAdapter<T> extends RecyclerView.Adapter<CategorizedAdapt
 
     public CategorizedAdapter(List<T> selectedItems, List<T> disabledItems, IViewHolderBinder binder) {
         this.mSelectedItems = selectedItems;
-        this.mDisabledItems = disabledItems;
+        this.mReorderOnly = disabledItems == null;
+        this.mDisabledItems = mReorderOnly ? Collections.emptyList() : disabledItems;
         this.mUnmovedItems = new ArrayList<>();
         this.mBinder = binder;
+    }
+
+    public CategorizedAdapter(List<T> items, IViewHolderBinder binder) {
+        this(items, null, binder);
     }
 
     @SafeVarargs
@@ -158,12 +164,12 @@ public class CategorizedAdapter<T> extends RecyclerView.Adapter<CategorizedAdapt
 
     @Override
     public int getItemCount() {
-        return mSelectedItems.size() + mDisabledItems.size() + 2;
+        return mSelectedItems.size() + mDisabledItems.size() + (mReorderOnly ? 1 : 2);
     }
 
     @Override
     public void onItemDismiss(int index) {
-        if (getItemViewType(index) == MOVING_ITEM) {
+        if (!mReorderOnly && getItemViewType(index) == MOVING_ITEM) {
             int to;
             if (getTabType(index) == SELECTED_STATE) {
                 mDisabledItems.add(0, mSelectedItems.remove(index - 1));
@@ -179,6 +185,15 @@ public class CategorizedAdapter<T> extends RecyclerView.Adapter<CategorizedAdapt
 
     @Override
     public boolean onItemMove(int fromPosition, int toPosition) {
+        if (mReorderOnly) {
+            if (fromPosition < 1 || toPosition < 1 || fromPosition >= getItemCount()
+                    || toPosition >= getItemCount() || fromPosition == toPosition) {
+                return false;
+            }
+            mSelectedItems.add(toPosition - 1, mSelectedItems.remove(fromPosition - 1));
+            notifyItemMoved(fromPosition, toPosition);
+            return true;
+        }
         if (toPosition == 0 || isUnmovedItem(toPosition))
             return false;
         switch (getTabType(fromPosition)) {
@@ -244,20 +259,21 @@ public class CategorizedAdapter<T> extends RecyclerView.Adapter<CategorizedAdapt
         }
 
         public void bindMovingItem(int iconId, int textId) {
-            if (iconId != -1)
+            bindMovingItem(iconId, itemView.getResources().getText(textId));
+        }
+
+        public void bindMovingItem(int iconId, CharSequence text) {
+            mIcon.setVisibility(iconId == -1 ? View.GONE : View.VISIBLE);
+            if (iconId != -1) {
                 mIcon.setImageResource(iconId);
-            else
-                mIcon.setVisibility(View.GONE);
-            mName.setText(textId);
+            }
+            mName.setText(text);
             mMovingItemContainer.setVisibility(View.VISIBLE);
             mCategoryTitleContainer.setVisibility(View.INVISIBLE);
         }
 
         public void bindMovingItem(String text) {
-            mIcon.setVisibility(View.GONE);
-            mName.setText(text);
-            mMovingItemContainer.setVisibility(View.VISIBLE);
-            mCategoryTitleContainer.setVisibility(View.INVISIBLE);
+            bindMovingItem(-1, text);
         }
 
         public void bindCategory(boolean fist) {

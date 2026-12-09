@@ -28,6 +28,7 @@ import ru.vtosters.lite.utils.AccountManagerUtils;
 public final class MusicTabOrder {
     private static final String TAG = "MusicTabOrder";
     private static final String ORDER = "music_tab_order_ids";
+    private static final String HIDDEN = "music_tab_hidden_ids";
     private static final String CATALOG = "music_tab_catalog_";
     private static volatile Routes routes = new Routes(0, new HashMap<>());
 
@@ -80,6 +81,13 @@ public final class MusicTabOrder {
             };
             rememberCatalog(tabs, account, id);
             order(tabs, storedOrder(), id);
+            Set<String> hidden = new HashSet<>(storedIds(HIDDEN));
+            if (!tabs.isEmpty() && !hidden.isEmpty()) {
+                if (tabs.stream().allMatch(tab -> hidden.contains(id.apply(tab)))) {
+                    hidden.remove(id.apply(tabs.get(0)));
+                }
+                tabs.removeIf(tab -> hidden.contains(id.apply(tab)));
+            }
         });
     }
 
@@ -119,22 +127,43 @@ public final class MusicTabOrder {
         return result;
     }
 
-    public static boolean save(List<Tab> tabs) {
+    public static List<Tab> separateHidden(List<Tab> visible) {
+        Set<String> ids = new HashSet<>(storedIds(HIDDEN));
+        List<Tab> hidden = new ArrayList<>();
+        for (Tab tab : visible) if (ids.contains(tab.id)) hidden.add(tab);
+        if (!visible.isEmpty() && hidden.size() == visible.size()) hidden.remove(0);
+        visible.removeAll(hidden);
+        return hidden;
+    }
+
+    public static boolean save(List<Tab> tabs, List<Tab> hidden) {
+        if (tabs.isEmpty()) return false;
         Set<String> ids = new LinkedHashSet<>();
+        Set<String> hiddenIds = new LinkedHashSet<>(storedIds(HIDDEN));
         for (Tab tab : tabs) {
             ids.add(tab.id);
+            hiddenIds.remove(tab.id);
+        }
+        for (Tab tab : hidden) {
+            ids.add(tab.id);
+            hiddenIds.add(tab.id);
         }
         // A temporarily unavailable tab keeps its saved place until the user makes a new order.
         ids.addAll(storedOrder());
-        return Preferences.getPreferences().edit().putString(ORDER, new JSONArray(ids).toString()).commit();
+        return Preferences.getPreferences().edit().putString(ORDER, new JSONArray(ids).toString())
+                .putString(HIDDEN, new JSONArray(hiddenIds).toString()).commit();
     }
 
     public static boolean reset() {
-        return Preferences.getPreferences().edit().remove(ORDER).commit();
+        return Preferences.getPreferences().edit().remove(ORDER).remove(HIDDEN).commit();
     }
 
     private static List<String> storedOrder() {
-        JSONArray entries = readArray(ORDER);
+        return storedIds(ORDER);
+    }
+
+    private static List<String> storedIds(String key) {
+        JSONArray entries = readArray(key);
         List<String> result = new ArrayList<>();
         for (int i = 0; i < entries.length(); i++) {
             String id = entries.optString(i);

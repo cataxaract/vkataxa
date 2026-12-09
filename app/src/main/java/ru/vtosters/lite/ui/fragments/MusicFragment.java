@@ -28,7 +28,9 @@ import ru.vtosters.lite.music.spotify.SpotifyImportActivity;
 import ru.vtosters.lite.music.smart.SmartShuffleSettings;
 import ru.vtosters.lite.core.music.MusicRepository;
 import ru.vtosters.lite.music.repository.MusicRepositoryImpl;
+import ru.vtosters.lite.music.wave.MusicTabOrder;
 import ru.vtosters.lite.ui.PreferenceFragmentUtils;
+import ru.vtosters.lite.ui.components.MusicTabOrderDialog;
 import ru.vtosters.lite.utils.AndroidUtils;
 import ru.vtosters.lite.utils.LifecycleUtils;
 import ru.vtosters.lite.utils.NavigatorUtils;
@@ -57,7 +59,70 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
         requireActivity().getWindow().setStatusBarColor(ThemesUtils.getBackgroundContent());
         requireActivity().getWindow().setNavigationBarColor(ThemesUtils.getBackgroundContent());
 
-        PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Офлайн прослушивание");
+        PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Воспроизведение и рекомендации");
+
+        if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE)) {
+            addThemedMusicPreference(
+                    "music_smart_shuffle_interval",
+                    "Рекомендация каждые N треков",
+                    "Сейчас: " + SmartShuffleSettings.interval(),
+                    preference -> {
+                        showSmartShuffleIntervalDialog();
+                        return true;
+                    }
+            );
+        }
+
+        PreferenceFragmentUtils.addListPreference(
+                getPreferenceScreen(),
+                "wave_source",
+                "auto",
+                "Источник рекомендаций",
+                new CharSequence[]{"Авто", "ВКонтакте", "Last.fm"},
+                new CharSequence[]{"auto", "vk", "lastfm"}
+        );
+
+        PreferenceFragmentUtils.addMaterialSwitchPreference(
+                getPreferenceScreen(),
+                "sendMusicMetrics",
+                "Отправлять статистику",
+                "Статистика прослушиваний необходима для работы рекомендаций и истории прослушивания музыки",
+                null,
+                true,
+                (preference, o) -> {
+                    Preferences.getPreferences().edit().putBoolean("sendMusicMetrics", (boolean) o).apply();
+                    return true;
+                }
+        );
+
+        PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Интерфейс и вкладки");
+
+        if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_HOME_SECTIONS)) {
+            addThemedMusicPreference("music_home_sections_editor", "Разделы Главной",
+                    "Порядок и видимость разделов", preference -> {
+                        Bundle args = new Bundle();
+                        args.putBoolean("home_sections", true);
+                        var navigator = new com.vk.navigation.Navigator(DockBarEditorFragment.class, args);
+                        com.vk.extensions.NavigatorExt.a(navigator, new com.vtosters.lite.TabletDialogActivity.b());
+                        navigator.a(requireContext());
+                        return true;
+                    });
+        }
+        if (MusicTabOrder.enabled()) {
+            addThemedMusicPreference(
+                    "music_tab_order_editor",
+                    "Верхние вкладки музыки",
+                    MusicTabOrderDialog.savedOrderSummary(),
+                    preference -> {
+                        Bundle args = new Bundle();
+                        args.putBoolean("music_page", true);
+                        var navigator = new com.vk.navigation.Navigator(DockBarEditorFragment.class, args);
+                        com.vk.extensions.NavigatorExt.a(navigator, new com.vtosters.lite.TabletDialogActivity.b());
+                        navigator.a(requireContext());
+                        return true;
+                    }
+            );
+        }
 
         if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SORT)) {
             addThemedMusicPreference(
@@ -71,6 +136,71 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
             );
         }
 
+        PreferenceFragmentUtils.addMaterialSwitchPreference(
+                getPreferenceScreen(),
+                "playStatCatalog",
+                "Список истории прослушиваний",
+                "Показывать вкладку истории прослушиваний в музыкальном разделе\n\nОтключение ускорит открытие музыкального раздела при медленном интернете",
+                null,
+                false,
+                (preference, o) -> {
+                    Preferences.getPreferences().edit().putBoolean("playStatCatalog", (boolean) o).apply();
+                    return true;
+                }
+        ).setVisible(Preferences.sendMusicMetrics() && !getBoolValue("useOldAppVer", false));
+
+        PreferenceFragmentUtils.addMaterialSwitchPreference(
+                getPreferenceScreen(),
+                "useOldAppVer",
+                getString(com.vtosters.lite.R.string.useOldAppVer_title),
+                "Включите если вас не устраивают новые рекомендации и вас интересует только свое аудио",
+                null,
+                false,
+                (preference, o) -> {
+                    Preferences.getPreferences().edit().putBoolean("useOldAppVer", (boolean) o).apply();
+                    LifecycleUtils.restartApplicationWithTimer();
+                    return true;
+                }
+        );
+
+        SummaryListPreference list = new SummaryListPreference(getPreferenceScreen().getContext());
+        list.setTitle(com.vtosters.lite.R.string.musicdefcatalog_title);
+        list.setKey("musicdefcatalog");
+        list.setEntryValues(com.vtosters.lite.R.array.musicdefcatalog);
+        list.setEntries(com.vtosters.lite.R.array.musicdefcatalog_value);
+        list.setDialogTitle(com.vtosters.lite.R.string.musicdefcatalog_dialogTitle);
+        list.setDefaultValue("default");
+        list.setVisible(!Preferences.getBoolValue("useOldAppVer", false));
+
+        getPreferenceScreen().addPreference(list);
+
+        PreferenceFragmentUtils.addMaterialSwitchPreference(
+                getPreferenceScreen(),
+                "playlistsCatalogs",
+                "Списки плейлистов",
+                "Показывать вкладку плейлистов и альбомов прослушиваний в музыкальном разделе\n\nОтключение ускорит открытие музыкального раздела при медленном интернете",
+                null,
+                true,
+                (preference, o) -> {
+                    Preferences.getPreferences().edit().putBoolean("playlistsCatalogs", (boolean) o).apply();
+                    return true;
+                }
+        ).setVisible(!getBoolValue("useOldAppVer", false));
+
+        PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Импорт и поиск повторов");
+
+        PreferenceFragmentUtils.addPreference(
+                getPreferenceScreen(),
+                "spotify_import",
+                "Импорт музыки",
+                "CSV и локальные файлы",
+                null,
+                preference -> {
+                    requireContext().startActivity(new Intent(requireContext(), SpotifyImportActivity.class));
+                    return true;
+                }
+        );
+
         if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_DEDUPE)) {
             addThemedMusicPreference(
                     "music_dedupe_search",
@@ -83,17 +213,7 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
             );
         }
 
-        if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE)) {
-            addThemedMusicPreference(
-                    "music_smart_shuffle_interval",
-                    "Рекомендация каждые N треков",
-                    "Сейчас: " + SmartShuffleSettings.interval(),
-                    preference -> {
-                        showSmartShuffleIntervalDialog();
-                        return true;
-                    }
-            );
-        }
+        PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Офлайн и кэш");
 
         PreferenceFragmentUtils.addPreference(
                 getPreferenceScreen(),
@@ -267,56 +387,6 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
                 }
         );
 
-        PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Моя волна и Spotify");
-
-        PreferenceFragmentUtils.addListPreference(
-                getPreferenceScreen(),
-                "wave_source",
-                "auto",
-                "Источник рекомендаций",
-                new CharSequence[]{"Авто", "ВКонтакте", "Last.fm"},
-                new CharSequence[]{"auto", "vk", "lastfm"}
-        );
-
-        PreferenceFragmentUtils.addPreference(
-                getPreferenceScreen(),
-                "spotify_import",
-                "Импорт из Spotify",
-                "Перенести плейлисты Spotify в VK Музыку",
-                null,
-                preference -> {
-                    requireContext().startActivity(new Intent(requireContext(), SpotifyImportActivity.class));
-                    return true;
-                }
-        );
-
-        PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Рекомендации музыки");
-        PreferenceFragmentUtils.addMaterialSwitchPreference(
-                getPreferenceScreen(),
-                "sendMusicMetrics",
-                "Отправлять статистику",
-                "Статистика прослушиваний необходима для работы рекомендаций и истории прослушивания музыки",
-                null,
-                true,
-                (preference, o) -> {
-                    Preferences.getPreferences().edit().putBoolean("sendMusicMetrics", (boolean) o).apply();
-                    return true;
-                }
-        );
-
-        PreferenceFragmentUtils.addMaterialSwitchPreference(
-                getPreferenceScreen(),
-                "playStatCatalog",
-                "Список истории прослушиваний",
-                "Показывать вкладку истории прослушиваний в музыкальном разделе\n\nОтключение ускорит открытие музыкального раздела при медленном интернете",
-                null,
-                false,
-                (preference, o) -> {
-                    Preferences.getPreferences().edit().putBoolean("playStatCatalog", (boolean) o).apply();
-                    return true;
-                }
-        ).setVisible(Preferences.sendMusicMetrics() && !getBoolValue("useOldAppVer", false));
-
         if (!Preferences.serverFeaturesDisable()) {
             PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Интеграция Genius");
             PreferenceFragmentUtils.addMaterialSwitchPreference(
@@ -397,46 +467,6 @@ public class MusicFragment extends TrackedMaterialPreferenceToolbarFragment {
                 findPreference("libvkx_integration").setEnabled(false);
             }
         }
-
-        PreferenceFragmentUtils.addPreferenceCategory(getPreferenceScreen(), "Прочее");
-
-        PreferenceFragmentUtils.addMaterialSwitchPreference(
-                getPreferenceScreen(),
-                "useOldAppVer",
-                getString(com.vtosters.lite.R.string.useOldAppVer_title),
-                "Включите если вас не устраивают новые рекомендации и вас интересует только свое аудио",
-                null,
-                false,
-                (preference, o) -> {
-                    Preferences.getPreferences().edit().putBoolean("useOldAppVer", (boolean) o).apply();
-                    LifecycleUtils.restartApplicationWithTimer();
-                    return true;
-                }
-        );
-
-        SummaryListPreference list = new SummaryListPreference(getPreferenceScreen().getContext());
-        list.setTitle(com.vtosters.lite.R.string.musicdefcatalog_title);
-        list.setKey("musicdefcatalog");
-        list.setEntryValues(com.vtosters.lite.R.array.musicdefcatalog);
-        list.setEntries(com.vtosters.lite.R.array.musicdefcatalog_value);
-        list.setDialogTitle(com.vtosters.lite.R.string.musicdefcatalog_dialogTitle);
-        list.setDefaultValue("default");
-        list.setVisible(!Preferences.getBoolValue("useOldAppVer", false));
-
-        getPreferenceScreen().addPreference(list);
-
-        PreferenceFragmentUtils.addMaterialSwitchPreference(
-                getPreferenceScreen(),
-                "playlistsCatalogs",
-                "Списки плейлистов",
-                "Показывать вкладку плейлистов и альбомов прослушиваний в музыкальном разделе\n\nОтключение ускорит открытие музыкального раздела при медленном интернете",
-                null,
-                true,
-                (preference, o) -> {
-                    Preferences.getPreferences().edit().putBoolean("playlistsCatalogs", (boolean) o).apply();
-                    return true;
-                }
-        ).setVisible(!getBoolValue("useOldAppVer", false));
     }
 
     private void lastfmAuth(Context ctx) {

@@ -109,20 +109,50 @@ public class CatalogJsonInjector {
             }
         }
 
+        if (isUsersCatalog) ru.vtosters.lite.music.wave.MusicHomeSections.apply(home);
         return json;
     }
 
     private static void markRecentHome(JSONArray blocks) throws JSONException {
-        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)) {
+        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)
+                && !FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_HOME_SECTIONS)) {
             return;
         }
         int account = getUserId();
         if (account > 0) {
-            RecentCatalogHook.markHome(blocks, account);
+            if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_RECENT)) {
+                RecentCatalogHook.markHome(blocks, account);
+            }
+            if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_HOME_SECTIONS)) {
+                blocks.put(getCatalogSeparator().put("id",
+                        ru.vtosters.lite.music.wave.MusicHomeSections.PLAYLISTS_ANCHOR + account));
+                boolean nativeRecommendations = false;
+                boolean nativeNewMusic = false;
+                for (int i = 0; i + 1 < blocks.length(); i++) {
+                    JSONObject header = blocks.optJSONObject(i);
+                    JSONObject content = blocks.optJSONObject(i + 1);
+                    JSONObject layout = header == null ? null : header.optJSONObject("layout");
+                    if (layout != null && content != null
+                            && !"none".equals(content.optString("data_type", "none"))) {
+                        String title = layout.optString("title").trim();
+                        nativeRecommendations |= "Рекомендации".equalsIgnoreCase(title);
+                        nativeNewMusic |= ru.vtosters.lite.music.wave.MusicHomeSections.NEW_MUSIC_TITLE
+                                .equalsIgnoreCase(title);
+                    }
+                }
+                if (!nativeRecommendations) {
+                    blocks.put(getCatalogSeparator().put("id",
+                            ru.vtosters.lite.music.wave.MusicHomeSections.RECOMMENDATIONS_ANCHOR + account));
+                }
+                if (!nativeNewMusic) {
+                    blocks.put(getCatalogSeparator().put("id",
+                            ru.vtosters.lite.music.wave.MusicHomeSections.NEW_MUSIC_ANCHOR + account));
+                }
+            }
         }
     }
 
-    static void addRecentPlaylists(JSONObject json, JSONArray blocks, List<Playlist> recent) throws JSONException {
+    static void addRecentPlaylists(JSONObject json, JSONArray blocks, List<Playlist> recent, String title, String prefix) throws JSONException {
         if (recent.isEmpty()) {
             return;
         }
@@ -151,14 +181,14 @@ public class CatalogJsonInjector {
         if (ids.length() == 0) {
             return;
         }
-        JSONObject header = getCatalogHeader("Недавнее").put("id", "vt_recent_header");
+        JSONObject header = getCatalogHeader(title).put("id", prefix + "header");
         JSONObject cards = new JSONObject()
-                .put("id", RecentCatalogHook.CARDS_ID)
+                .put("id", prefix + "cards")
                 .put("data_type", "music_playlists")
                 .put("layout", new JSONObject().put("name", "large_slider").put("is_editable", 0))
                 .put("playlists_ids", ids);
         json.put("playlists", rootPlaylists);
-        blocks.put(getCatalogSeparator().put("id", "vt_recent_separator"));
+        blocks.put(getCatalogSeparator().put("id", prefix + "separator"));
         blocks.put(header);
         blocks.put(cards);
     }
@@ -181,6 +211,7 @@ public class CatalogJsonInjector {
             }
 
             if (!isUsersCatalog || repo().isCacheEmpty() || LibVKXClient.isIntegrationEnabled()) {
+                if (isUsersCatalog) ru.vtosters.lite.music.wave.MusicHomeSections.apply(section);
                 return; // early return if not users catalog or no tracks or integration enabled
             }
 
@@ -233,6 +264,7 @@ public class CatalogJsonInjector {
                 }
             }
 
+            ru.vtosters.lite.music.wave.MusicHomeSections.apply(section);
         } catch (JSONException e) {
             Log.d("catalogInjector", e.toString());
         }
@@ -345,10 +377,24 @@ public class CatalogJsonInjector {
 
             String data_type = block.optString("data_type");
 
+            if (Objects.equals(data_type, "music_recommended_playlists")
+                    && block.optJSONArray("playlists_ids") != null
+                    && block.optJSONArray("playlists_ids").length() > 0) {
+                try {
+                    block.put("data_type", "music_playlists");
+                    layout.put("name", "large_slider");
+                } catch (JSONException error) {
+                    Log.w("CatalogJsonInjector", "Could not normalize recommendation block", error);
+                }
+                continue;
+            }
             if (Objects.equals(data_type, "music_recommended_playlists") || Objects.equals(data_type, "radiostations")) {
-                blocks.remove(i); // block
-                if (i - 1 >= 0) blocks.remove(i - 1); // text
-                if (i - 2 >= 0) blocks.remove(i - 2); // divider
+                blocks.remove(i);
+                JSONObject previous = blocks.optJSONObject(i - 1);
+                JSONObject heading = previous == null ? null : previous.optJSONObject("layout");
+                if (heading != null && heading.optString("name").startsWith("header")) {
+                    blocks.remove(--i);
+                }
                 continue; // Skip to the next iteration after removing
             }
 
@@ -357,10 +403,10 @@ public class CatalogJsonInjector {
                 continue; // Skip to the next iteration if not header_extended
             }
 
-            if (layout.has("top_title")) {
-                blocks.remove(i);
-            }
             try {
+                if (layout.optString("title").isEmpty() && !layout.optString("top_title").isEmpty()) {
+                    layout.put("title", layout.optString("top_title"));
+                }
                 layout.put("name", "header");
             } catch (JSONException e) {
                 e.fillInStackTrace();
