@@ -80,10 +80,24 @@ public final class MusicBulkController {
                 new ViewTreeObserver.OnGlobalLayoutListener() {
                     @Override
                     public void onGlobalLayout() {
+                        HookGuard.safe(TAG, () -> bindPlaylistShuffle(decor));
                         scheduleScan(decor);
                     }
                 });
         scheduleScan(decor);
+    }
+
+    private static void bindPlaylistShuffle(View decor) {
+        View view = decor.findViewById(R.id.music_playlist_content_list);
+        if (!(view instanceof RecyclerView) || !view.isShown()) {
+            return;
+        }
+        RecyclerView list = (RecyclerView) view;
+        MusicPlaylistScreenAdapter adapter = PlaylistTrackActions.adapter(list);
+        MusicPlaylistFragment fragment = PlaylistTrackActions.fragment(adapter);
+        if (fragment != null) {
+            PlaylistSmartShuffle.bind(list, adapter, fragment.getPresenter(), fragment.getView());
+        }
     }
 
     private static void scheduleScan(View decor) {
@@ -115,10 +129,12 @@ public final class MusicBulkController {
     }
 
     private static void install(RecyclerView recyclerView) {
-        if (recyclerView.getId() == R.id.music_playlist_content_list && recyclerView.isShown()) {
+        boolean playlist = recyclerView.getId() == R.id.music_playlist_content_list
+                && PlaylistTrackActions.adapter(recyclerView) != null;
+        if (playlist && recyclerView.isShown()) {
             HookGuard.safe(TAG, () -> bindPlaylist(recyclerView));
         }
-        if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)) {
+        if (!playlist && !FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_BULK)) {
             return;
         }
         if (INSTALLED.add(recyclerView)) {
@@ -126,7 +142,7 @@ public final class MusicBulkController {
                     new RecyclerView.OnChildAttachStateChangeListener() {
                         @Override
                         public void onChildViewAttachedToWindow(View view) {
-                            installRow(recyclerView, view);
+                            HookGuard.safe(TAG, () -> installRow(view, playlist));
                         }
 
                         @Override
@@ -135,7 +151,8 @@ public final class MusicBulkController {
                     });
         }
         for (int i = 0; i < recyclerView.getChildCount(); i++) {
-            installRow(recyclerView, recyclerView.getChildAt(i));
+            View row = recyclerView.getChildAt(i);
+            HookGuard.safe(TAG, () -> installRow(row, playlist));
         }
     }
 
@@ -146,7 +163,6 @@ public final class MusicBulkController {
             return;
         }
         PLAYLISTS.add(list);
-        PlaylistSmartShuffle.bind(list, adapter, PlaylistTrackActions.playlist(fragment));
         if (FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_PLAYLIST_REMOVE_ITEM)) {
             for (int i = 0; i < list.getChildCount(); i++) {
                 PlaylistTrackActions.bindRow(list, list.getChildAt(i), fragment);
@@ -187,7 +203,7 @@ public final class MusicBulkController {
         return null;
     }
 
-    private static void installRow(RecyclerView recyclerView, View row) {
+    private static void installRow(View row, boolean playlist) {
         if (row == null) {
             return;
         }
@@ -230,6 +246,16 @@ public final class MusicBulkController {
         View current = title;
         while (current != null) {
             current.setOnLongClickListener(listener);
+            if (playlist && !current.hasOnClickListeners()) {
+                current.setOnClickListener(view -> HookGuard.safe(TAG, () -> {
+                    MusicPlaylistFragment fragment = PlaylistTrackActions.fragment(owner);
+                    MusicTrack track = MusicTrackResolver.trackAt(owner, owner.getChildAdapterPosition(targetRow));
+                    if (fragment != null && track != null) {
+                        // The default playlist action plays this track in the current playlist.
+                        fragment.a(View.NO_ID, track);
+                    }
+                }));
+            }
             if (current == targetRow) {
                 break;
             }

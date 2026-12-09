@@ -40,7 +40,8 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
     private final Map<String, MusicTrack> selected = new LinkedHashMap<>();
     private final Map<View, Integer> accessibilityActions = new LinkedHashMap<>();
     private final Paint indicator = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final float radius = AndroidUtils.dp2px(10);
+    private final float halfSize = AndroidUtils.dp2px(10);
+    private final float corner = AndroidUtils.dp2px(4);
     private final int background = ThemesUtils.getBackgroundContent();
     private final int accent = ThemesUtils.getAccentColor();
     private final int foreground = ThemesUtils.getTextAttr();
@@ -256,16 +257,20 @@ final class PlaylistTrackSelection implements ActionMode.Callback, View.OnAttach
         float x = list.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
                 ? row.getX() + margin : row.getX() + row.getWidth() - margin;
         float y = row.getY() + row.getHeight() / 2f;
+        float backing = halfSize + AndroidUtils.dp2px(5);
         indicator.setStyle(Paint.Style.FILL);
         indicator.setColor(background);
-        canvas.drawCircle(x, y, radius + AndroidUtils.dp2px(5), indicator);
+        canvas.drawRoundRect(x - backing, y - backing, x + backing, y + backing,
+                corner, corner, indicator);
         indicator.setColor(checked ? accent : foreground);
         indicator.setStyle(Paint.Style.STROKE);
         indicator.setStrokeWidth(AndroidUtils.dp2px(2));
-        canvas.drawCircle(x, y, radius, indicator);
+        canvas.drawRoundRect(x - halfSize, y - halfSize, x + halfSize, y + halfSize,
+                corner, corner, indicator);
         if (checked) {
-            canvas.drawLine(x - radius / 2, y, x - radius / 6, y + radius / 3, indicator);
-            canvas.drawLine(x - radius / 6, y + radius / 3, x + radius / 2, y - radius / 3, indicator);
+            canvas.drawLine(x - halfSize / 2, y, x - halfSize / 6, y + halfSize / 3, indicator);
+            canvas.drawLine(x - halfSize / 6, y + halfSize / 3,
+                    x + halfSize / 2, y - halfSize / 3, indicator);
         }
     }
 }

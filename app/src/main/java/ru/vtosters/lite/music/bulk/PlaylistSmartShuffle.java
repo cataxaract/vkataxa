@@ -8,21 +8,27 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.google.android.material.appbar.AppBarLayout;
 import com.vk.dto.music.MusicTrack;
 import com.vk.dto.music.Playlist;
 import com.vk.music.common.MusicPlaybackLaunchContext;
 import com.vk.music.player.PlayerTrack;
+import com.vk.music.playlist.modern.MusicPlaylistContract4;
 import com.vk.music.playlist.modern.adapters.MusicPlaylistScreenAdapter;
 import com.vk.music.ui.common.MusicActionBtnViewHolder;
 import com.vtosters.lite.R;
 import com.vtosters.lite.audio.player.Player;
 import com.vtosters.lite.audio.player.SmartShuffleQueueBridge;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.WeakHashMap;
 
@@ -37,6 +43,7 @@ import ru.vtosters.lite.utils.AndroidUtils;
 final class PlaylistSmartShuffle {
     private static final String TAG = "PlaylistSmartShuffle";
     private static final int CONTROL_ID = View.generateViewId();
+    private static final int LOCAL_SHUFFLE_ID = View.generateViewId();
     private static final int MAX_CHECKS = 24;
     private static final WeakHashMap<RecyclerView, Selection> SELECTIONS = new WeakHashMap<>();
     private static final WeakHashMap<View, Integer> SHUFFLE_ROW_HEIGHTS = new WeakHashMap<>();
@@ -44,8 +51,12 @@ final class PlaylistSmartShuffle {
     private PlaylistSmartShuffle() {
     }
 
-    static void bind(RecyclerView list, MusicPlaylistScreenAdapter adapter, Playlist playlist) {
-        boolean enabled = playlist != null && FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE);
+    static void bind(RecyclerView list, MusicPlaylistScreenAdapter adapter, MusicPlaylistContract4 presenter, View screen) {
+        Playlist playlist = presenter == null ? null : presenter.e();
+        boolean local = playlist != null && ("cache".equals(playlist.Q) || "cacheAlbum".equals(playlist.Q));
+        List<MusicTrack> tracks = local ? presenter.a().L() : null;
+        boolean localActionsBound = bindLocalActions(screen, presenter, tracks != null && !tracks.isEmpty());
+        boolean enabled = !local && playlist != null && FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_SMART_SHUFFLE);
         Selection selection = enabled ? selectionFor(list, playlist.v1()) : null;
         for (int i = 0; i < list.getChildCount(); i++) {
             View row = list.getChildAt(i);
@@ -58,9 +69,80 @@ final class PlaylistSmartShuffle {
             View row = list.getChildAt(i);
             if (list.getChildViewHolder(row) instanceof MusicActionBtnViewHolder
                     && row.findViewById(R.id.music_action_btn) != null) {
-                setShuffleRowHidden(row, selection != null && selection.headerBound);
+                setShuffleRowHidden(row, localActionsBound || (selection != null && selection.headerBound));
             }
         }
+    }
+
+    private static boolean bindLocalActions(View screen, MusicPlaylistContract4 presenter, boolean playable) {
+        View collapsing = screen == null ? null : screen.findViewById(R.id.collapsing_layout);
+        if (collapsing == null || !(collapsing.getParent() instanceof LinearLayout)) {
+            return false;
+        }
+        LinearLayout appBar = (LinearLayout) collapsing.getParent();
+        LinearLayout actions = appBar.findViewById(LOCAL_SHUFFLE_ID);
+        if (!playable) {
+            hide(actions);
+            return false;
+        }
+        if (actions == null) {
+            Context context = appBar.getContext();
+            int size = AndroidUtils.dp2px(48);
+            int side = AndroidUtils.dp2px(16);
+            int gap = AndroidUtils.dp2px(6);
+            actions = new LinearLayout(context);
+            actions.setId(LOCAL_SHUFFLE_ID);
+            actions.setGravity(Gravity.CENTER_VERTICAL);
+            actions.setPaddingRelative(side, 0, side, 0);
+
+            TextView listen = new TextView(context);
+            listen.setText("Слушать");
+            listen.setTextSize(16);
+            listen.setGravity(Gravity.CENTER);
+            listen.setTextColor(ThemesUtils.getAccentColor());
+            listen.setBackground(listenBackground(size));
+            LinearLayout.LayoutParams listenParams = new LinearLayout.LayoutParams(0, size, 1);
+            listenParams.setMarginEnd(gap);
+            actions.addView(listen, listenParams);
+
+            ModeButton shuffle = new ModeButton(context);
+            shuffle.render(Mode.SHUFFLE);
+            shuffle.setContentDescription("Перемешать");
+            actions.addView(shuffle, new LinearLayout.LayoutParams(size, size));
+            LinearLayout.LayoutParams params = appBar instanceof AppBarLayout
+                    ? new AppBarLayout.c(-1, size) : new LinearLayout.LayoutParams(-1, size);
+            params.topMargin = gap;
+            params.bottomMargin = gap;
+            appBar.addView(actions, appBar.indexOfChild(collapsing) + 1, params);
+        }
+        actions.setVisibility(View.VISIBLE);
+        int account = AccountManagerUtils.getUserId();
+        actions.getChildAt(0).setOnClickListener(v -> playLocal(presenter, account, false));
+        actions.getChildAt(1).setOnClickListener(v -> playLocal(presenter, account, true));
+        return true;
+    }
+
+    private static void playLocal(MusicPlaylistContract4 presenter, int account, boolean shuffle) {
+        HookGuard.safe(TAG, () -> {
+            List<MusicTrack> loaded = presenter.a().L();
+            if (AccountManagerUtils.getUserId() != account || loaded == null || loaded.isEmpty()) {
+                return;
+            }
+            List<MusicTrack> queue = new ArrayList<>(loaded);
+            if (shuffle) {
+                Collections.shuffle(queue);
+            }
+            presenter.r0().b(queue.get(0), queue, presenter.F());
+        });
+    }
+
+    private static android.graphics.drawable.Drawable listenBackground(int size) {
+        var shape = new android.graphics.drawable.GradientDrawable();
+        shape.setCornerRadius(size / 2f);
+        int accent = ThemesUtils.getAccentColor();
+        shape.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 40));
+        return new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 64)), shape, null);
     }
 
     private static Selection selectionFor(RecyclerView list, String playlistId) {
@@ -77,6 +159,7 @@ final class PlaylistSmartShuffle {
                                     Selection selection, View listen, ConstraintLayout header) {
         ModeButton button = header.findViewById(CONTROL_ID);
         if (selection == null) {
+            if (button != null) button.restoreActions();
             hide(button);
             return;
         }
@@ -91,7 +174,8 @@ final class PlaylistSmartShuffle {
             params.bottomToBottom = listen.getId();
             header.addView(button, params);
         }
-        selection.headerBound = true;
+        selection.headerBound |= listen.getVisibility() == View.VISIBLE;
+        button.arrangeActions(header, listen);
         button.setVisibility(listen.getVisibility());
         ModeButton control = button;
         control.render(selection.mode());
@@ -219,6 +303,61 @@ final class PlaylistSmartShuffle {
     }
 
     private static final class ModeButton extends FrameLayout {
+        private View[] actions;
+        private ConstraintLayout.LayoutParams[] original;
+        private android.graphics.drawable.Drawable listenBackground;
+        private int previousMinHeight;
+
+        private void arrangeActions(ConstraintLayout header, View listen) {
+            View edit = header.findViewById(R.id.playlist_unfollow_btn);
+            View download = header.findViewById(R.id.playlist_download_btn);
+            View secondary = header.findViewById(R.id.secondary_buttons);
+            if (edit == null || download == null || secondary == null || secondary.getParent() != header
+                    || edit.getVisibility() != VISIBLE || download.getVisibility() != VISIBLE) {
+                restoreActions();
+                return;
+            }
+            if (actions != null) return;
+            actions = new View[]{listen, this, secondary};
+            original = new ConstraintLayout.LayoutParams[actions.length];
+            int gap = AndroidUtils.dp2px(6);
+            int side = AndroidUtils.dp2px(16);
+            int size = AndroidUtils.dp2px(48);
+            previousMinHeight = header.getMinimumHeight();
+            header.setMinimumHeight(Math.max(previousMinHeight, size + AndroidUtils.dp2px(12)));
+            for (int i = 0; i < actions.length; i++) {
+                View action = actions[i];
+                original[i] = (ConstraintLayout.LayoutParams) action.getLayoutParams();
+                int width = action == secondary ? 2 * size + gap : size;
+                ConstraintLayout.LayoutParams p = new ConstraintLayout.LayoutParams(i == 0 ? 0 : width, size);
+                p.topToTop = 0;
+                p.bottomToBottom = 0;
+                if (i == 0) {
+                    p.startToStart = 0;
+                    p.setMarginStart(side);
+                }
+                if (i == actions.length - 1) {
+                    p.endToEnd = 0;
+                    p.setMarginEnd(side);
+                } else {
+                    p.endToStart = actions[i + 1].getId();
+                    p.setMarginEnd(gap);
+                }
+                action.setLayoutParams(p);
+            }
+            listenBackground = listen.getBackground();
+            listen.setBackground(listenBackground(size));
+        }
+
+        private void restoreActions() {
+            if (actions == null) return;
+            ((View) actions[0].getParent()).setMinimumHeight(previousMinHeight);
+            actions[0].setBackground(listenBackground);
+            for (int i = 0; i < actions.length; i++) actions[i].setLayoutParams(original[i]);
+            actions = null;
+            original = null;
+            listenBackground = null;
+        }
         private final ImageView icon;
         private final TextView star;
         private Mode rendered;

@@ -75,6 +75,7 @@ public class PlaylistInjector {
                                 response.b = PlaylistHelper.createCachedPlaylistMetadata();
                                 cache = service.getCache();
                             }
+                            markLocalPlaylist(response, accessKey);
 
                             for (String json : cache) {
                                 tracks.add(new MusicTrack(new JSONObject(json)));
@@ -99,6 +100,7 @@ public class PlaylistInjector {
                             repo().cachedPlaylistTracks(ownerId + "_" + id)));
                     response.b = repo().cachedPlaylist(ownerId + "_" + id);
                 }
+                markLocalPlaylist(response, accessKey);
 
                 observableEmitter.b(response);
             });
@@ -106,5 +108,11 @@ public class PlaylistInjector {
             e.fillInStackTrace();
         }
         return null;
+    }
+
+    private static void markLocalPlaylist(AudioGetPlaylist.c response, String accessKey) {
+        if (response.b != null) {
+            response.b.Q = accessKey;
+        }
     }
 }
