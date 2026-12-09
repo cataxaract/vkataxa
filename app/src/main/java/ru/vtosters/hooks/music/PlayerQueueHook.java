@@ -68,6 +68,7 @@ public final class PlayerQueueHook {
             bindQueueButton(activity);
             bindShuffle(activity);
             bindRepeat(activity);
+            PlayerSeekBarHook.bind(activity);
             QueueDragHook.install(decor);
         });
         if (WATCHING.add(decor)) {

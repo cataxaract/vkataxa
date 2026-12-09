@@ -267,10 +267,12 @@ final class CompactMiniPlayerHook {
                     && SmartShuffleController.get().isRecommendation(info.f().v1());
             recommendation.setVisibility(isRecommended ? VISIBLE : GONE);
             if (Build.VERSION.SDK_INT >= 30) {
-                title.setStateDescription(isRecommended ? "Рекомендация умного перемешивания" : null);
+                title.setStateDescription(isRecommended ? "Новое · рекомендация умного перемешивания" : null);
             }
-            float ratio = info == null ? 0f : Math.max(0f, Math.min(1f, info.j()));
-            progress.setProgress(Math.round(ratio * progress.getMax()));
+            int duration = PlayerSeekBarHook.durationMs(info, track);
+            int position = duration == 0 ? 0 : PlayerSeekBarHook.positionMs(info, duration);
+            progress.setProgress(duration == 0 ? 0
+                    : Math.round(position * (float) progress.getMax() / duration));
         }
 
         private void copyText(TextView source, TextView destination) {
