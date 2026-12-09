@@ -3,10 +3,14 @@ package ru.vtosters.lite.music.spotify;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.ContextThemeWrapper;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.Button;
@@ -22,6 +26,7 @@ import android.widget.TextView;
 import com.vk.api.sdk.exceptions.VKApiExecutionException;
 import com.vk.core.dialogs.alert.VkAlertDialog;
 import com.vk.dto.music.MusicTrack;
+import com.vtosters.lite.R;
 
 import ru.vtosters.hooks.other.ThemesUtils;
 import ru.vtosters.lite.concurrent.VTExecutors;
@@ -66,36 +71,65 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
         setTitle("Поиск повторов");
         setNavigationIconEnabled(true);
         Context context = inflater.getContext();
+        LinearLayout screen = column(context);
+        screen.setBackgroundColor(ThemesUtils.getBackgroundPage());
         ScrollView scroll = new ScrollView(context);
-        scroll.setBackgroundColor(ThemesUtils.getBackgroundContent());
+        scroll.setFillViewport(true);
+        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout content = column(context);
         int padding = AndroidUtils.dp2px(16);
         content.setPadding(padding, padding, padding, padding);
         scroll.addView(content);
         if (!FeatureFlags.isEnabled(FeatureFlags.Flag.MUSIC_DEDUPE)) {
             addText(content, "Поиск повторов выключен", false);
-            return scroll;
+            return screen;
         }
 
         account = VkPlaylistApi.currentUserId();
+        addText(content, "Где искать", true);
+        LinearLayout filters = panel(content, 0);
         source = new RadioGroup(context);
         myMusic = addSource("Моя музыка");
         addSource("Выбранные плейлисты");
-        content.addView(source);
+        filters.addView(source);
         playlistList = column(context);
         playlistList.setVisibility(View.GONE);
-        content.addView(playlistList);
+        filters.addView(playlistList);
 
-        find = new Button(context);
+        LinearLayout footer = new LinearLayout(context);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setBackgroundColor(ThemesUtils.getBackgroundContent());
+        footer.setPaddingRelative(padding, AndroidUtils.dp2px(8), padding, AndroidUtils.dp2px(8));
+        screen.addView(footer, -1, -2);
+        find = actionButton(context);
         find.setText("Найти повторы");
-        find.setSingleLine(false);
-        find.setOnClickListener(v -> scan());
-        content.addView(find, -1, -2);
+        find.setOnClickListener(v -> {
+            if (source.getCheckedRadioButtonId() != myMusic.getId() && !playlistsRequested) {
+                loadPlaylists();
+            } else {
+                scan();
+            }
+        });
+        footer.addView(find, new LinearLayout.LayoutParams(0, -2, 1));
+        delete = actionButton(context);
+        delete.setOnClickListener(v -> confirmRemoval());
+        delete.setVisibility(View.GONE);
+        LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0, -2, 1);
+        deleteParams.setMarginStart(AndroidUtils.dp2px(8));
+        footer.addView(delete, deleteParams);
+
+        LinearLayout feedback = new LinearLayout(context);
+        feedback.setGravity(Gravity.CENTER_VERTICAL);
+        content.addView(feedback, -1, -2);
         progress = new ProgressBar(context);
         progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         progress.setVisibility(View.GONE);
-        content.addView(progress, AndroidUtils.dp2px(32), AndroidUtils.dp2px(32));
-        status = addText(content, account > 0 ? "" : "Аккаунт не определён", false);
+        int spinnerSize = AndroidUtils.dp2px(24);
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(spinnerSize, spinnerSize);
+        progressParams.setMarginEnd(AndroidUtils.dp2px(8));
+        feedback.addView(progress, progressParams);
+        status = addText(feedback, account > 0 ? "" : "Аккаунт не определён", false);
+        status.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         results = column(context);
         content.addView(results);
@@ -112,7 +146,7 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
             updateControls();
         });
         updateControls();
-        return scroll;
+        return screen;
     }
 
     private RadioButton addSource(String label) {
@@ -136,6 +170,7 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
                 new int[]{ThemesUtils.getSTextAttr(), ThemesUtils.getAccentColor(), ThemesUtils.getTextAttr()}
         ));
         button.setMinHeight(AndroidUtils.dp2px(48));
+        button.setCompoundDrawablePadding(AndroidUtils.dp2px(8));
     }
 
     private void loadPlaylists() {
@@ -151,6 +186,7 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
             } catch (Exception error) {
                 String message = loadError(error);
                 return () -> {
+                    playlistsRequested = false;
                     playlistMessage = message;
                     status.setText(message);
                 };
@@ -211,6 +247,9 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
 
     private void showReport(MusicDedupe.Report report) {
         status.setText(reportStatus(report));
+        if (!report.complete) {
+            addText(results, "Удаление доступно после полной проверки.", false);
+        }
         for (MusicDedupe.Section section : report.sections) {
             addText(results, section.name, true);
             if (!section.isComplete()) {
@@ -220,18 +259,15 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
             if (section.exact.isEmpty() && section.similar.isEmpty()) {
                 addText(results, section.total == 0 ? "Здесь нет треков" : "Повторов нет", false);
             }
-            showGroups("Точные совпадения", section.exact, null);
-            showGroups("Похожие треки", section.similar, report.complete ? section : null);
+            showGroups("Точные совпадения", section.exact, null,
+                    "У этих записей один ID. Удаление отдельной копии недоступно.");
+            showGroups("Похожие треки", section.similar, report.complete ? section : null, null);
         }
         if (!removalChoices.isEmpty()) {
-            addText(results, "Отметьте похожие треки, которые хотите убрать.", false);
-            delete = new Button(results.getContext());
-            delete.setText("Удалить выбранные");
-            delete.setSingleLine(false);
-            delete.setEnabled(false);
-            delete.setOnClickListener(v -> confirmRemoval());
-            results.addView(delete, -1, -2);
+            delete.setVisibility(View.VISIBLE);
+            updateRemovalButton();
         }
+        revealStatus();
     }
 
     static String reportStatus(MusicDedupe.Report report) {
@@ -280,27 +316,35 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
         return "Не удалось загрузить плейлисты";
     }
 
-    private void showGroups(String title, List<MusicDedupe.Group> groups, MusicDedupe.Section section) {
-        addText(results, title + " (" + groups.size() + ")", true);
+    private void showGroups(String title, List<MusicDedupe.Group> groups, MusicDedupe.Section section,
+                            String description) {
+        if (groups.isEmpty()) {
+            return;
+        }
+        addText(results, title + " · " + groups.size(), true).setTextColor(ThemesUtils.getAccentColor());
+        if (description != null) {
+            addText(results, description, false).setTextColor(ThemesUtils.getSTextAttr());
+        }
         Set<String> protectedUids = section == null
                 ? Collections.emptySet() : MusicDedupeDeletion.protectedUids(section);
         Set<String> shown = new HashSet<>();
         for (MusicDedupe.Group group : groups) {
-            LinearLayout rows = column(results.getContext());
-            int spacing = AndroidUtils.dp2px(8);
-            rows.setPadding(0, 0, 0, spacing);
-            results.addView(rows, -1, -2);
+            LinearLayout rows = panel(results, 6);
             for (MusicTrack track : group.tracks) {
                 String uid = track.y1();
+                int seconds = Math.max(0, track.h);
+                String label = String.format(Locale.ROOT, "%s · %d:%02d",
+                        MusicDedupe.display(track), seconds / 60, seconds % 60);
                 if (section == null || uid == null || uid.isEmpty() || protectedUids.contains(uid)
                         || !shown.add(uid)) {
-                    addText(rows, MusicDedupe.display(track), false);
+                    TextView readOnly = addText(rows, protectedUids.contains(uid)
+                            ? label + "\nОстанется в разделе" : label, false);
+                    readOnly.setGravity(Gravity.CENTER_VERTICAL);
+                    readOnly.setMinHeight(AndroidUtils.dp2px(48));
                     continue;
                 }
                 CheckBox choice = new CheckBox(rows.getContext());
-                int seconds = Math.max(0, track.h);
-                styleChoice(choice, String.format(Locale.ROOT, "%s · %d:%02d · id %s",
-                        MusicDedupe.display(track), seconds / 60, seconds % 60, uid));
+                styleChoice(choice, label + "\nID " + uid);
                 removalChoices.computeIfAbsent(section, ignored -> new LinkedHashMap<>())
                         .put(track, choice);
                 choice.setOnCheckedChangeListener((button, checked) -> updateRemovalButton());
@@ -318,7 +362,7 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
                 }
             }
         }
-        delete.setText("Удалить выбранные (" + count + ")");
+        delete.setText(count == 0 ? "Удалить выбранные" : "Удалить выбранные · " + count);
         delete.setEnabled(count > 0);
     }
 
@@ -378,6 +422,7 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
         deleting = true;
         status.setText("Удаляем выбранные треки…");
         updateControls();
+        revealStatus();
         MusicDedupeDeletion.remove(selected.entrySet().iterator(), () -> generation == viewGeneration,
                 message -> {
                     deleting = false;
@@ -388,7 +433,7 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
 
     private void clearResults() {
         removalChoices.clear();
-        delete = null;
+        delete.setVisibility(View.GONE);
         results.removeAllViews();
     }
 
@@ -413,6 +458,7 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
             });
         });
         updateControls();
+        revealStatus();
     }
 
     private void updateControls() {
@@ -423,8 +469,41 @@ public final class MusicDedupeFragment extends BaseToolbarFragment {
         for (CheckBox check : playlists.values()) {
             check.setEnabled(ready);
         }
-        find.setEnabled(ready && !selection().isEmpty());
+        boolean retryPlaylists = source.getCheckedRadioButtonId() != myMusic.getId() && !playlistsRequested;
+        find.setText(retryPlaylists ? "Загрузить плейлисты" : "Найти повторы");
+        find.setEnabled(ready && (retryPlaylists || !selection().isEmpty()));
         progress.setVisibility(work == null && !deleting ? View.GONE : View.VISIBLE);
+    }
+
+    private void revealStatus() {
+        TextView feedback = status;
+        feedback.post(() -> {
+            if (feedback.isAttachedToWindow()) {
+                feedback.requestRectangleOnScreen(new Rect(0, 0, feedback.getWidth(), feedback.getHeight()));
+            }
+        });
+    }
+
+    private static Button actionButton(Context context) {
+        Button button = new Button(new ContextThemeWrapper(context, R.style.VKUIButton_Primary));
+        button.setAllCaps(false);
+        button.setSingleLine(false);
+        button.setMinHeight(AndroidUtils.dp2px(48));
+        return button;
+    }
+
+    private static LinearLayout panel(LinearLayout parent, int bottomMargin) {
+        LinearLayout panel = column(parent.getContext());
+        int side = AndroidUtils.dp2px(12);
+        panel.setPaddingRelative(side, 0, side, 0);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(ThemesUtils.getBackgroundContent());
+        background.setCornerRadius(side);
+        panel.setBackground(background);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = AndroidUtils.dp2px(bottomMargin);
+        parent.addView(panel, params);
+        return panel;
     }
 
     private static LinearLayout column(Context context) {
