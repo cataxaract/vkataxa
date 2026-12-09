@@ -2,6 +2,7 @@ package ru.vtosters.lite.music.spotify;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -38,7 +39,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.app.ActivityCompat;
@@ -49,7 +49,6 @@ import com.facebook.drawee.generic.GenericDraweeHierarchy;
 import com.facebook.drawee.generic.RoundingParams;
 import com.facebook.drawee.view.SimpleDraweeView;
 import com.vk.api.sdk.exceptions.VKApiExecutionException;
-import com.vk.core.dialogs.alert.VkAlertDialog;
 import com.vk.dto.music.MusicTrack;
 import com.vk.dto.music.Playlist;
 
@@ -93,7 +92,8 @@ public class SpotifyImportActivity extends AppCompatActivity {
     private LinearLayout footer;
     private ProgressBar progress;
     private TextView status;
-    private TextView pausedJobs;
+    private LinearLayout pausedJobs;
+    private TextView pausedCount;
     private TextView localFolder;
     private TextView cancelButton;
     private boolean running;
@@ -110,7 +110,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         getWindow().setStatusBarColor(ThemesUtils.getBackgroundContent());
         getWindow().setNavigationBarColor(ThemesUtils.getBackgroundContent());
         buildUi();
-        handleIntent(getIntent());
+        renderImportOptions();
     }
 
     @Override
@@ -118,13 +118,6 @@ public class SpotifyImportActivity extends AppCompatActivity {
         super.onResume();
         updatePausedJobs();
         updateLocalFolder();
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        handleIntent(intent);
     }
 
     @Override
@@ -260,25 +253,16 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
         TextView back = text("‹", 34, text(), true);
         back.setGravity(Gravity.CENTER);
-        back.setPadding(dp(8), 0, dp(12), dp(2));
+        back.setMinWidth(dp(48));
+        back.setMinHeight(dp(48));
+        back.setContentDescription("Назад");
+        applySelectableBackground(back);
         back.setOnClickListener(v -> finish());
         toolbar.addView(back);
 
-        TextView title = text("Импорт из Spotify", 20, text(), true);
+        TextView title = text("Импорт музыки", 20, text(), true);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         toolbar.addView(title);
-
-        // TEMP-UI(MU-10): toolbar "Прервано" + paused-jobs dialogs. Remove after the redesign.
-        pausedJobs = text("Прервано", 13, accent(), true);
-        pausedJobs.setPadding(dp(8), dp(8), dp(8), dp(8));
-        pausedJobs.setVisibility(View.GONE);
-        pausedJobs.setOnClickListener(v -> showPausedJobs());
-        toolbar.addView(pausedJobs);
-
-        TextView refresh = text("Обновить", 13, accent(), true);
-        refresh.setPadding(dp(10), dp(8), dp(4), dp(8));
-        refresh.setOnClickListener(v -> loadPlaylists());
-        toolbar.addView(refresh);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -290,7 +274,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(8), dp(16), dp(24));
+        content.setPadding(0, dp(4), 0, dp(24));
         scroll.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -321,355 +305,146 @@ public class SpotifyImportActivity extends AppCompatActivity {
         footer.addView(status);
 
         cancelButton = text("Отмена", 12, accent(), true);
-        cancelButton.setGravity(Gravity.END);
-        cancelButton.setPadding(0, dp(8), 0, 0);
+        cancelButton.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        cancelButton.setMinHeight(dp(48));
+        applySelectableBackground(cancelButton);
         cancelButton.setVisibility(View.GONE);
         cancelButton.setOnClickListener(v -> cancelImport());
         footer.addView(cancelButton);
     }
 
-    private void handleIntent(Intent intent) {
-        Uri data = intent == null ? null : intent.getData();
-        if (data != null && "vkataxa".equals(data.getScheme()) && "spotify-callback".equals(data.getHost())) {
-            String error = data.getQueryParameter("error");
-            if (error != null) {
-                renderAuth("Spotify вернул ошибку: " + error);
-                return;
-            }
-
-            String code = data.getQueryParameter("code");
-            String state = data.getQueryParameter("state");
-            if (code != null) {
-                showProgress("Подключаем Spotify...");
-                executeIfActive(() -> {
-                    try {
-                        SpotifyAuth.exchangeCode(this, code, state);
-                        SpotifyApi.getMeName(this);
-                        postToUi(this::loadPlaylists);
-                    } catch (Throwable e) {
-                        postToUi(() -> {
-                            hideProgress();
-                            renderAuth("Не удалось подключить Spotify: " + message(e));
-                        });
-                    }
-                });
-                return;
-            }
-        }
-
-        if (SpotifyAuthStore.isAuthorized(this)) {
-            loadPlaylists();
-        } else {
-            renderAuth(null);
-        }
-    }
-
-    private void premiumNotice(String error) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        card.setBackground(rounded(
-                cardBackground(),
-                withAlpha(accent(), 45),
-                20
-        ));
-        content.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        TextView mark = text("SPOTIFY PREMIUM", 10, accent(), true);
-        mark.setLetterSpacing(0.12f);
-        card.addView(mark);
-
-        TextView title = text("Premium-режим недоступен", 22, text(), true);
-        title.setPadding(0, dp(5), 0, dp(6));
-        card.addView(title);
-
-        TextView message = text(error, 12, secondaryText(), false);
-        card.addView(message);
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setPadding(0, dp(14), 0, 0);
-        card.addView(actions);
-
-        TextView retry = button("Повторить");
-        retry.setOnClickListener(v -> loadPlaylists());
-        actions.addView(retry, new LinearLayout.LayoutParams(0, dp(42), 1f));
-
-        TextView switchAccount = text("Сменить аккаунт", 12, accent(), true);
-        switchAccount.setGravity(Gravity.CENTER);
-        switchAccount.setPadding(dp(12), 0, 0, 0);
-        switchAccount.setOnClickListener(v -> {
-            SpotifyAuthStore.clear(this);
-            renderAuth(null);
-        });
-        actions.addView(switchAccount, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(42)
-        ));
-    }
-
-    private void renderAuth(String error) {
-        running = false;
-        resuming = false;
-        hideProgress();
-        content.removeAllViews();
-
-        if (SpotifyAuthStore.isAuthorized(this) && error != null
-                && (error.contains("Premium") || error.contains("403"))) {
-            addCsvSection();
-            premiumNotice(error);
-            return;
-        }
-
-        addCsvSection();
-
-        TextView premiumHeading = text("Premium-аккаунт", 16, text(), true);
-        premiumHeading.setPadding(0, dp(18), 0, dp(8));
-        content.addView(premiumHeading);
-
-        LinearLayout hero = new LinearLayout(this);
-        hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setPadding(dp(20), dp(24), dp(20), dp(24));
-        hero.setBackground(rounded(withAlpha(accent(), 22), withAlpha(accent(), 90), 22));
-        content.addView(hero, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        TextView mark = text("SPOTIFY → VK", 11, accent(), true);
-        mark.setLetterSpacing(0.12f);
-        hero.addView(mark);
-
-        TextView title = text("Перенесите плейлисты\nв VK Музыку", 26, text(), true);
-        title.setPadding(0, dp(8), 0, dp(8));
-        hero.addView(title);
-
-        TextView description = text(
-                "Войдите в Spotify, выберите плейлист и импортируйте его в VK. "
-                        + "Треки находятся автоматически, а повторная синхронизация обновит плейлист.",
-                13,
-                secondaryText(),
-                false
-        );
-        description.setPadding(0, 0, 0, dp(16));
-        hero.addView(description);
-
-        TextView login = button("Войти через Spotify");
-        login.setOnClickListener(v -> openAuth());
-        hero.addView(login, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(48)
-        ));
-
-        if (error != null) {
-            TextView errorView = text(error, 12, 0xFFFF6B6B, false);
-            errorView.setPadding(0, dp(14), 0, 0);
-            hero.addView(errorView);
-        }
-
-        TextView hint = text(
-                "Нужен Spotify-аккаунт с плейлистами. Пароль вводится только на сайте Spotify.",
-                11,
-                secondaryText(),
-                false
-        );
-        hint.setPadding(0, dp(14), 0, 0);
-        content.addView(hint);
-    }
-
-    private void loadPlaylists() {
-        if (isBusy()) {
-            return;
-        }
-        if (!SpotifyAuthStore.isAuthorized(this)) {
-            renderAuth(null);
-            return;
-        }
-
-        showProgress("Загружаем плейлисты...");
-        executeIfActive(() -> {
-            try {
-                String name = SpotifyApi.getMeName(this);
-                List<SpotifyPlaylist> playlists = SpotifyApi.getPlaylists(this);
-                postToUi(() -> {
-                    hideProgress();
-                    renderPlaylists(name, playlists);
-                });
-            } catch (Throwable e) {
-                postToUi(() -> {
-                    hideProgress();
-                    renderAuth("Не удалось загрузить плейлисты: " + message(e));
-                });
-            }
-        });
-    }
-
-    private void renderPlaylists(String accountName, List<SpotifyPlaylist> playlists) {
-        content.removeAllViews();
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, dp(4), 0, dp(12));
-        content.addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        LinearLayout titles = new LinearLayout(this);
-        titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        header.addView(titles);
-
-        String connected = "Подключено: " + (accountName == null || accountName.isEmpty() ? "Spotify" : accountName);
-        titles.addView(text(connected, 12, secondaryText(), false));
-
-        TextView heading = text("Выберите плейлист", 18, text(), true);
-        heading.setPadding(0, dp(2), 0, 0);
-        titles.addView(heading);
-
-        TextView logout = text("Выйти", 12, accent(), true);
-        logout.setPadding(dp(10), dp(8), 0, dp(8));
-        logout.setOnClickListener(v -> {
-            SpotifyAuthStore.clear(this);
-            renderAuth(null);
-        });
-        header.addView(logout);
-
-        addCsvSection();
-
-        if (playlists.isEmpty()) {
-            TextView empty = text("В Spotify не найдено плейлистов", 14, secondaryText(), false);
-            empty.setPadding(0, dp(20), 0, 0);
-            content.addView(empty);
-            return;
-        }
-
-        for (SpotifyPlaylist playlist : playlists) {
-            content.addView(playlistRow(playlist), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
-        }
-    }
-
-    private View playlistRow(SpotifyPlaylist playlist) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(10), dp(10), dp(10));
-        row.setBackground(rounded(
-                cardBackground(),
-                withAlpha(accent(), 50),
-                16
-        ));
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        rowParams.setMargins(0, 0, 0, dp(10));
-        row.setLayoutParams(rowParams);
-
-        SimpleDraweeView cover = new SimpleDraweeView(this);
-        cover.setLayoutParams(new LinearLayout.LayoutParams(dp(58), dp(58)));
-        cover.setBackground(rounded(withAlpha(accent(), 70), withAlpha(accent(), 120), 12));
-        if (!TextUtils.isEmpty(playlist.imageUrl)) {
-            cover.setImageURI(Uri.parse(playlist.imageUrl));
-            if (cover.getHierarchy() instanceof GenericDraweeHierarchy) {
-                ((GenericDraweeHierarchy) cover.getHierarchy())
-                        .a(RoundingParams.d(dp(12)));
-            }
-        }
-        row.addView(cover);
-
-        LinearLayout info = new LinearLayout(this);
-        info.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        infoParams.setMargins(dp(12), 0, dp(8), 0);
-        info.setLayoutParams(infoParams);
-        row.addView(info);
-
-        TextView name = text(playlist.name, 15, text(), true);
-        name.setMaxLines(2);
-        info.addView(name);
-
-        String meta = playlist.trackCount + " треков"
-                + (TextUtils.isEmpty(playlist.owner) ? "" : " · " + playlist.owner);
-        info.addView(text(meta, 11, secondaryText(), false));
-
-        SpotifySyncStore.Entry entry = SpotifySyncStore.get(this, playlist.id);
-        String state;
-        if (entry != null && entry.valid()) {
-            state = "Синхронизирован: " + dateFormat.format(new Date(entry.lastSync));
-        } else {
-            state = "Ещё не импортирован";
-        }
-        TextView stateView = text(state, 11, entry != null ? accent() : secondaryText(), false);
-        stateView.setPadding(0, dp(3), 0, 0);
-        info.addView(stateView);
-
-        TextView action = button(entry != null && entry.valid() ? "Синхронизировать" : "Импортировать");
-        action.setPadding(dp(14), 0, dp(14), 0);
-        action.setOnClickListener(v -> {
-            if (isBusy()) {
-                Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            start(playlist, entry != null && entry.valid());
-        });
-        row.addView(action, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(42)
-        ));
-
-        return row;
-    }
-
-    private void addCsvSection() {
-        // MU-20: CSV add-only sync is opt-in until the device acceptance is finished.
+    private void addImportSettings() {
         boolean csvEnabled = FeatureFlags.isEnabled(FeatureFlags.Flag.SPOTIFY_CSV_SYNC);
+        pausedJobs = settingsRow("Продолжить импорт", "", this::showPausedJobs);
+        pausedCount = (TextView) pausedJobs.getChildAt(1);
+        pausedJobs.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(withAlpha(text(), 24)),
+                rounded(withAlpha(accent(), 22), withAlpha(accent(), 52), 12), null));
+        addPanel(pausedJobs, 8);
+        updatePausedJobs();
+
+        addSection("Источники");
         if (csvEnabled) {
-            content.addView(csvCard(), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
-        }
-        content.addView(localMusicCard());
-
-        if (!csvEnabled) {
-            content.addView(budgetRow());
-            return;
+            LinearLayout csv = sourcePanel("CSV-плейлист", "Подходит файл из Exportify");
+            addSourceAction(csv, "Выбрать CSV", () -> pickCsv(null, null));
+            addPanel(csv, 0);
         }
 
+        LinearLayout local = sourcePanel("Локальные файлы", null);
+        localFolder = addSourceDetail(local, "");
+        updateLocalFolder();
+        addSourceAction(local, "Найти треки в VK", this::startLocalImport);
+        local.addView(textAction("Изменить папку", this::showLocalFolderOptions));
+        addPanel(local, csvEnabled ? 8 : 0);
+
+        if (csvEnabled) {
+            addCsvLinks();
+        }
+
+        addSection("Параметры");
+        LinearLayout budget = settingsRow("Лимит добавлений", "", null);
+        TextView value = (TextView) budget.getChildAt(1);
+        value.setText(VkPlaylistApi.getAddBudgetPerHour() + " треков в час");
+        applySelectableBackground(budget);
+        budget.setOnClickListener(v -> { if (!isBusy()) showBudgetDialog(value); });
+        content.addView(budget);
+    }
+
+    private LinearLayout sourcePanel(String title, String detail) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPaddingRelative(dp(14), dp(12), dp(14), dp(8));
+        panel.setBackground(rounded(withAlpha(text(), 12), withAlpha(text(), 22), 12));
+        panel.addView(text(title, 17, text(), true));
+        if (detail != null) {
+            addSourceDetail(panel, detail);
+        }
+        return panel;
+    }
+
+    private TextView addSourceDetail(LinearLayout panel, String detail) {
+        TextView subtitle = text(detail, 13, secondaryText(), false);
+        subtitle.setPadding(0, dp(3), 0, 0);
+        panel.addView(subtitle);
+        return subtitle;
+    }
+
+    private void addSourceAction(LinearLayout panel, String label, Runnable action) {
+        TextView control = button(label);
+        control.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(10);
+        panel.addView(control, params);
+    }
+
+    private void addPanel(View panel, int topMargin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(dp(16), dp(topMargin), dp(16), 0);
+        content.addView(panel, params);
+    }
+
+    private TextView textAction(String label, Runnable action) {
+        TextView control = text(label, 14, text(), true);
+        control.setGravity(Gravity.CENTER);
+        control.setMinWidth(dp(48));
+        control.setMinHeight(dp(48));
+        control.setPaddingRelative(dp(8), dp(6), dp(8), dp(6));
+        applySelectableBackground(control);
+        control.setOnClickListener(v -> action.run());
+        return control;
+    }
+
+    private void addCsvLinks() {
         List<SpotifySyncStore.Entry> entries = SpotifySyncStore.all(this);
         boolean hasCsv = false;
         for (SpotifySyncStore.Entry entry : entries) {
             if (entry.spotifyId != null && entry.spotifyId.startsWith("csv:") && entry.valid()) {
                 if (!hasCsv) {
-                    TextView heading = text("CSV-плейлисты", 16, text(), true);
-                    heading.setPadding(0, dp(18), 0, dp(8));
-                    content.addView(heading);
+                    addSection("Связанные плейлисты");
                     hasCsv = true;
                 }
-                content.addView(csvRow(entry), new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                ));
+                addPanel(csvRow(entry), 6);
             }
         }
-        content.addView(budgetRow());
     }
 
-    // TEMP-UI(BUG-27): hourly add budget setting; replace with the import settings screen.
-    private View budgetRow() {
-        TextView row = text("Лимит добавлений: " + VkPlaylistApi.getAddBudgetPerHour()
-                + "/час · изменить", 12, secondaryText(), false);
-        row.setPadding(dp(18), dp(14), dp(18), dp(12));
-        row.setOnClickListener(v -> showBudgetDialog(row));
+    private void addSection(String title) {
+        TextView heading = text(title, 14, accent(), true);
+        heading.setPaddingRelative(dp(16), dp(16), dp(16), dp(6));
+        ViewCompat.setAccessibilityHeading(heading, true);
+        content.addView(heading);
+    }
+
+    private LinearLayout settingsRow(String title, String summary, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(56));
+        row.setPaddingRelative(dp(16), dp(10), dp(16), dp(10));
+        row.addView(text(title, 16, text(), false));
+        TextView subtitle = text(summary, 13, secondaryText(), false);
+        subtitle.setPadding(0, dp(2), 0, 0);
+        row.addView(subtitle);
+        if (action != null) {
+            applySelectableBackground(row);
+            row.setOnClickListener(v -> action.run());
+        }
         return row;
+    }
+
+    private void applySelectableBackground(View view) {
+        TypedValue background = new TypedValue();
+        if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, background, true)) {
+            view.setBackgroundResource(background.resourceId);
+        }
+    }
+
+    private AlertDialog.Builder importDialog() {
+        int theme = ThemesUtils.isDarkTheme() ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert;
+        return new AlertDialog.Builder(this, theme);
     }
 
     private void showBudgetDialog(TextView row) {
@@ -696,121 +471,15 @@ public class SpotifyImportActivity extends AppCompatActivity {
                 12, secondaryText(), false);
         note.setPadding(0, dp(6), 0, 0);
         header.addView(note);
-        new AlertDialog.Builder(this)
+        importDialog()
                 .setCustomTitle(header)
                 .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                     VkPlaylistApi.setAddBudgetPerHour(options[which]);
-                    row.setText("Лимит добавлений: " + options[which] + "/час · изменить");
+                    row.setText(options[which] + " треков в час");
                     dialog.dismiss();
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
-    }
-
-    private View csvCard() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        card.setBackground(rounded(
-                cardBackground(),
-                withAlpha(accent(), 45),
-                20
-        ));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        params.setMargins(0, dp(18), 0, 0);
-        card.setLayoutParams(params);
-
-        TextView mark = text("БЕЗ PREMIUM", 10, accent(), true);
-        mark.setLetterSpacing(0.12f);
-        card.addView(mark);
-
-        TextView title = text("Импорт из CSV", 22, text(), true);
-        title.setPadding(0, dp(5), 0, dp(6));
-        card.addView(title);
-
-        TextView description = text(
-                "Экспортируйте плейлист Spotify в CSV через Exportify или другой экспортёр "
-                        + "и выберите файл. Логин и Premium не нужны. Повторный импорт добавит "
-                        + "только новые треки, VK-треки вне CSV не удаляются.",
-                12,
-                secondaryText(),
-                false
-        );
-        description.setPadding(0, 0, 0, dp(14));
-        card.addView(description);
-
-        TextView choose = button("Выбрать CSV");
-        choose.setOnClickListener(v -> pickCsv(null, null));
-        card.addView(choose, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(44)
-        ));
-        return card;
-    }
-
-    private View localMusicCard() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        card.setBackground(rounded(
-                cardBackground(),
-                withAlpha(accent(), 45),
-                20
-        ));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        params.setMargins(0, dp(12), 0, 0);
-        card.setLayoutParams(params);
-
-        TextView mark = text("ЛОКАЛЬНАЯ МУЗЫКА", 10, accent(), true);
-        mark.setLetterSpacing(0.12f);
-        card.addView(mark);
-
-        TextView title = text("Импорт локальной музыки", 22, text(), true);
-        title.setPadding(0, dp(5), 0, dp(6));
-        card.addView(title);
-
-        TextView description = text(
-                "Выберите папку с треками (например, папку Omnia) или оставьте Music/ и Download/. "
-                        + "Мод сопоставит файлы с VK и добавит найденное без дублей.",
-                12,
-                secondaryText(),
-                false
-        );
-        description.setPadding(0, 0, 0, dp(10));
-        card.addView(description);
-
-        localFolder = text("", 12, secondaryText(), false);
-        localFolder.setPadding(0, 0, 0, dp(10));
-        updateLocalFolder();
-        card.addView(localFolder);
-
-        LinearLayout folderActions = new LinearLayout(this);
-        folderActions.setOrientation(LinearLayout.HORIZONTAL);
-        TextView pickFolder = button("Выбрать папку");
-        pickFolder.setOnClickListener(v -> pickLocalFolder());
-        LinearLayout.LayoutParams pickParams = new LinearLayout.LayoutParams(0, dp(40), 1f);
-        pickParams.setMargins(0, 0, dp(8), 0);
-        folderActions.addView(pickFolder, pickParams);
-        TextView resetFolder = button("Сбросить");
-        resetFolder.setOnClickListener(v -> resetLocalFolder());
-        folderActions.addView(resetFolder, new LinearLayout.LayoutParams(0, dp(40), 1f));
-        card.addView(folderActions);
-
-        TextView choose = button("Сканировать и импортировать");
-        choose.setOnClickListener(v -> startLocalImport());
-        LinearLayout.LayoutParams chooseParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(44)
-        );
-        chooseParams.setMargins(0, dp(8), 0, 0);
-        card.addView(choose, chooseParams);
-        return card;
     }
 
     private void startLocalImport() {
@@ -884,6 +553,8 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     private void showLocalTrackSelection(List<SpotifyTrack> tracks, String source, String label,
                                          ImportProgressDb.PausedJob resumeJob) {
+        AlertDialog.Builder picker = importDialog();
+        Context dialogContext = picker.getContext();
         final boolean[] selected = new boolean[tracks.size()];
         final List<Integer> visible = new ArrayList<>();
         for (int i = 0; i < tracks.size(); i++) {
@@ -897,7 +568,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Math.round(getResources().getDisplayMetrics().heightPixels * 0.7f)));
 
-        EditText filter = new EditText(this);
+        EditText filter = new EditText(dialogContext);
         filter.setSingleLine(true);
         filter.setHint("Фильтр: исполнитель или название");
         filter.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -907,17 +578,17 @@ public class SpotifyImportActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        ListView list = new ListView(this);
+        ListView list = new ListView(dialogContext);
         root.addView(list, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        Button all = new Button(this);
+        Button all = new Button(dialogContext);
         all.setAllCaps(false);
         all.setText("Все");
-        Button none = new Button(this);
+        Button none = new Button(dialogContext);
         none.setAllCaps(false);
         none.setText("Ничего");
-        Button next = new Button(this);
+        Button next = new Button(dialogContext);
         next.setAllCaps(false);
         next.setText("Далее (0)");
 
@@ -962,7 +633,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
                 CheckBox view = convertView instanceof CheckBox
-                        ? (CheckBox) convertView : new CheckBox(SpotifyImportActivity.this);
+                        ? (CheckBox) convertView : new CheckBox(dialogContext);
                 int index = visible.get(position);
                 SpotifyTrack track = tracks.get(index);
                 view.setOnCheckedChangeListener(null);
@@ -1023,7 +694,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
             updateNext.run();
         });
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = picker
                 .setTitle("Выбор треков (" + tracks.size() + ")")
                 .setView(root)
                 .setNegativeButton("Отмена", (d, which) -> running = false)
@@ -1069,7 +740,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         summary.setPadding(0, dp(6), 0, 0);
         header.addView(summary);
 
-        new AlertDialog.Builder(this)
+        importDialog()
                 .setCustomTitle(header)
                 .setItems(new String[]{
                         "В «Мою музыку»",
@@ -1086,6 +757,27 @@ public class SpotifyImportActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("Отмена", (d, which) -> running = false)
                 .setOnCancelListener(d -> running = false)
+                .show();
+    }
+
+    private void showLocalFolderOptions() {
+        if (isBusy()) {
+            return;
+        }
+        if (Preferences.getString(PREF_LOCAL_TREE).isEmpty()) {
+            pickLocalFolder();
+            return;
+        }
+        importDialog()
+                .setTitle("Папка с музыкой")
+                .setItems(new String[]{"Выбрать папку", "Сбросить выбор"}, (dialog, which) -> {
+                    if (which == 0) {
+                        pickLocalFolder();
+                    } else {
+                        resetLocalFolder();
+                    }
+                })
+                .setNegativeButton("Отмена", null)
                 .show();
     }
 
@@ -1119,9 +811,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
             return;
         }
         String tree = Preferences.getString(PREF_LOCAL_TREE);
-        localFolder.setText(tree.isEmpty()
-                ? "Папка по умолчанию: Music/ и Download/"
-                : "Папка: " + folderName(Uri.parse(tree)));
+        localFolder.setText(tree.isEmpty() ? "Music/ и Download/" : folderName(Uri.parse(tree)));
     }
 
     private static String folderName(Uri tree) {
@@ -1182,7 +872,8 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     private void loadLocalPlaylists(List<SpotifyTrack> tracks, String source) {
         loadPlaylistsForTarget((ownerId, playlistId, title) ->
-                runLocalImport(tracks, true, ownerId, playlistId, source));
+                runLocalImport(tracks, true, ownerId, playlistId, source,
+                        FeatureFlags.isEnabled(FeatureFlags.Flag.IMPORT_UI), title));
     }
 
     private void loadPlaylistsForTarget(PlaylistChoice choice) {
@@ -1202,7 +893,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     for (int i = 0; i < playlists.size(); i++) {
                         titles[i] = playlists.get(i).g;
                     }
-                    new VkAlertDialog.Builder(this)
+                    importDialog()
                             .setTitle("Куда добавить?")
                             .setItems(titles, (d, which) -> {
                                 Playlist playlist = playlists.get(which);
@@ -1230,11 +921,12 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private void showNewLocalPlaylistDialog(List<SpotifyTrack> tracks, String source) {
-        EditText input = new EditText(this);
+        AlertDialog.Builder dialog = importDialog();
+        EditText input = new EditText(dialog.getContext());
         input.setHint("Название плейлиста");
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(this)
+        dialog
                 .setTitle("Новый плейлист")
                 .setView(input)
                 .setPositiveButton("Создать", (d, which) -> {
@@ -1245,6 +937,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     createLocalPlaylist(tracks, name, source);
                 })
                 .setNegativeButton("Отмена", (d, which) -> running = false)
+                .setOnCancelListener(d -> running = false)
                 .show();
     }
 
@@ -1258,7 +951,8 @@ public class SpotifyImportActivity extends AppCompatActivity {
                         owner, name, "Импортировано локально", new ArrayList<>());
                 postToUi(() -> {
                     hideProgress();
-                    runLocalImport(tracks, true, owner, playlist.a, source);
+                    runLocalImport(tracks, true, owner, playlist.a, source,
+                            FeatureFlags.isEnabled(FeatureFlags.Flag.IMPORT_UI), name);
                 });
             } catch (Throwable error) {
                 postToUi(() -> {
@@ -1298,6 +992,12 @@ public class SpotifyImportActivity extends AppCompatActivity {
     private void runLocalImport(List<SpotifyTrack> tracks, boolean onlyNew,
                                 int targetOwner, int targetPlaylist, String source,
                                 boolean rememberSelection) {
+        runLocalImport(tracks, onlyNew, targetOwner, targetPlaylist, source, rememberSelection, null);
+    }
+
+    private void runLocalImport(List<SpotifyTrack> tracks, boolean onlyNew,
+                                int targetOwner, int targetPlaylist, String source,
+                                boolean rememberSelection, String targetName) {
         if (!isUiActive()) {
             running = false;
             VtLog.i(TAG, "local import ignored: activity is not active");
@@ -1316,14 +1016,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         SpotifyImportService.Callback callback = new SpotifyImportService.Callback() {
             @Override
             public void onDone(SpotifyImportService.Result result) {
-                postToUi(() -> {
-                    cancelRequested = false;
-                    running = false;
-                    hideProgress();
-                    Toast.makeText(SpotifyImportActivity.this, result.summary(), Toast.LENGTH_LONG).show();
-                    showNotFound(result);
-                    afterImport();
-                });
+                postToUi(() -> showImportResult(result, false, targetName));
             }
 
             @Override
@@ -1340,7 +1033,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     showCaptchaOrError(error,
                             SpotifyImportService.localJobKey(owner, targetPlaylist, source), tracks.size(),
                             () -> runLocalImport(tracks, onlyNew, targetOwner, targetPlaylist,
-                                    source, rememberSelection));
+                                    source, rememberSelection, targetName));
                 });
             }
         };
@@ -1365,64 +1058,42 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private View csvRow(SpotifySyncStore.Entry entry) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), dp(12), dp(12), dp(12));
-        row.setBackground(rounded(
-                cardBackground(),
-                withAlpha(accent(), 50),
-                16
-        ));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        params.setMargins(0, 0, 0, dp(10));
-        row.setLayoutParams(params);
-
-        LinearLayout info = new LinearLayout(this);
-        info.setOrientation(LinearLayout.VERTICAL);
-        info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(info);
-
-        TextView name = text(entry.name, 15, text(), true);
-        name.setMaxLines(2);
-        info.addView(name);
-
-        TextView meta = text(entry.tracks.size() + " треков · " + dateFormat.format(new Date(entry.lastSync)),
-                11, secondaryText(), false);
-        meta.setPadding(0, dp(2), 0, 0);
-        info.addView(meta);
-
-        TextView action = text("Синхронизировать", 12, accent(), true);
-        action.setPadding(dp(10), dp(6), 0, dp(2));
-        action.setOnClickListener(v -> {
-            if (isBusy()) {
-                Toast.makeText(this, "Дождитесь завершения операции", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            pickCsv(entry.spotifyId, entry.name);
-        });
-
-        TextView delete = text(entry.created ? "Удалить" : "Очистить связь",
-                11, secondaryText(), false);
-        delete.setPadding(dp(10), dp(2), 0, dp(6));
-        delete.setOnClickListener(v -> confirmDeleteCsv(entry));
-
+        String summary = "Связано с CSV: " + entry.tracks.size() + " · "
+                + dateFormat.format(new Date(entry.lastSync));
+        LinearLayout panel = sourcePanel(entry.name, summary);
         LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        actions.setGravity(Gravity.END);
-        actions.addView(action);
-        actions.addView(delete);
-        row.addView(actions);
-        return row;
+        actions.setPadding(0, dp(4), 0, 0);
+        TextView sync = textAction("Синхронизировать", () -> pickCsv(entry.spotifyId, entry.name));
+        actions.addView(sync, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView options = textAction("⋯", () -> showCsvLinkOptions(entry));
+        options.setContentDescription("Действия для плейлиста " + entry.name);
+        actions.addView(options);
+        panel.addView(actions);
+        return panel;
+    }
+
+    private void showCsvLinkOptions(SpotifySyncStore.Entry entry) {
+        if (isBusy()) {
+            return;
+        }
+        importDialog()
+                .setTitle(entry.name)
+                .setItems(new String[]{"Открыть плейлист", entry.created ? "Удалить плейлист" : "Очистить связь"},
+                        (dialog, which) -> {
+                            if (which == 0) {
+                                openImportTarget(entry.vkOwnerId, entry.vkPlaylistId);
+                            } else {
+                                confirmDeleteCsv(entry);
+                            }
+                        })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void confirmDeleteCsv(SpotifySyncStore.Entry entry) {
         if (!entry.created) {
             // The user picked an existing VK playlist; never delete it together with the CSV link.
-            new AlertDialog.Builder(this)
+            importDialog()
                     .setTitle("Очистить связь с CSV?")
                     .setMessage("Плейлист «" + entry.name
                             + "» останется в VK. Будет удалена только связь с CSV.")
@@ -1431,7 +1102,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     .show();
             return;
         }
-        new AlertDialog.Builder(this)
+        importDialog()
                 .setTitle("Удалить плейлист?")
                 .setMessage("Плейлист «" + entry.name + "» будет удалён из VK, а связь с CSV — очищена.")
                 .setNegativeButton("Отмена", null)
@@ -1544,7 +1215,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         summary.setPadding(0, dp(6), 0, 0);
         header.addView(summary);
 
-        new AlertDialog.Builder(this)
+        importDialog()
                 .setCustomTitle(header)
                 .setItems(new String[]{
                         "В «Мою музыку»",
@@ -1570,18 +1241,20 @@ public class SpotifyImportActivity extends AppCompatActivity {
         loadPlaylistsForTarget((ownerId, playlistId, title) -> {
             String label = title == null || title.isEmpty()
                     ? "выбранный плейлист" : "плейлист «" + title + "»";
-            previewCsv(parsed, finalKey, finalName, source, ownerId, playlistId, false, label);
+            String targetName = TextUtils.isEmpty(title) ? finalName : title;
+            previewCsv(parsed, finalKey, targetName, source, ownerId, playlistId, false, label);
         });
     }
 
     private void showNewCsvPlaylistDialog(CsvPlaylistParser.Result parsed, String finalKey,
                                           String finalName, String source) {
-        EditText input = new EditText(this);
+        AlertDialog.Builder dialog = importDialog();
+        EditText input = new EditText(dialog.getContext());
         input.setHint("Название плейлиста");
         input.setText(finalName);
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(this)
+        dialog
                 .setTitle("Новый плейлист")
                 .setView(input)
                 .setPositiveButton("Далее", (d, which) -> {
@@ -1698,7 +1371,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
         if (parsed.snapshot != null && parsed.snapshot.hasWarnings()) {
             details += "\n\n" + parsed.snapshot.summary();
         }
-        new AlertDialog.Builder(this)
+        importDialog()
                 .setTitle("Подтверждение импорта CSV")
                 .setMessage(details)
                 .setPositiveButton(action, (dialog, which) -> confirm.run())
@@ -1731,14 +1404,8 @@ public class SpotifyImportActivity extends AppCompatActivity {
         SpotifyImportService.Callback callback = new SpotifyImportService.Callback() {
             @Override
             public void onDone(SpotifyImportService.Result result) {
-                postToUi(() -> {
-                    cancelRequested = false;
-                    running = false;
-                    hideProgress();
-                    Toast.makeText(SpotifyImportActivity.this, result.summary(), Toast.LENGTH_LONG).show();
-                    showNotFound(result);
-                    afterImport();
-                });
+                postToUi(() -> showImportResult(result, parsed.snapshot != null && parsed.snapshot.partial,
+                        result.playlistName));
             }
 
             @Override
@@ -1756,7 +1423,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
                     ImportProgressDb.PausedJob job = findPausedJob(finalKey);
                     String reason = job == null ? "" : CsvImportStatus.reason(job.status);
                     if (!reason.isEmpty() && !isCaptchaPaused(job)) {
-                        new AlertDialog.Builder(SpotifyImportActivity.this)
+                        importDialog()
                                 .setTitle("Импорт CSV приостановлен")
                                 .setMessage(CsvImportStatus.savedProgress(
                                         job.status, job.added, job.miss, job.total))
@@ -1786,13 +1453,36 @@ public class SpotifyImportActivity extends AppCompatActivity {
         }
     }
 
-    private void showNotFound(SpotifyImportService.Result result) {
-        if (result == null || result.notFoundTracks.isEmpty()) {
+    private void showImportResult(SpotifyImportService.Result result, boolean partialSource, String targetName) {
+        boolean canceled = cancelRequested;
+        cancelRequested = false;
+        afterImport();
+        if (canceled) {
             return;
         }
 
-        StringBuilder builder = new StringBuilder();
+        boolean myMusic = result.playlistId == 0;
+        String target = myMusic ? "«Моя музыка»"
+                : TextUtils.isEmpty(targetName) ? "плейлист" : "«" + targetName + "»";
+        String title;
+        if (result.notFound > 0 || result.failed > 0 || partialSource) {
+            title = result.added == 0 ? "Импорт завершён без добавлений" : "Импорт завершён частично";
+        } else {
+            title = result.added == 0 ? "Новых треков нет" : "Импорт завершён";
+        }
+
+        StringBuilder builder = new StringBuilder("Куда: ").append(target)
+                .append("\n\nДобавлено за этот запуск: ").append(result.added)
+                .append("\nУже было: ").append(result.skipped)
+                .append("\nНе найдено: ").append(result.notFound)
+                .append("\nОшибок добавления: ").append(result.failed);
+        if (partialSource) {
+            builder.append("\n\nCSV прочитан частично.");
+        }
         int limit = Math.min(result.notFoundTracks.size(), 100);
+        if (limit > 0) {
+            builder.append("\n\nНе найденные треки\n");
+        }
         for (int i = 0; i < limit; i++) {
             builder.append("• ").append(result.notFoundTracks.get(i)).append('\n');
         }
@@ -1800,24 +1490,43 @@ public class SpotifyImportActivity extends AppCompatActivity {
             builder.append("… и ещё ").append(result.notFoundTracks.size() - limit).append('\n');
         }
 
-        TextView body = text(builder.toString().trim(), 13, text(), false);
+        TextView body = text(builder.toString().trim(), 15, text(), false);
         body.setPadding(dp(20), dp(8), dp(20), dp(8));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
 
-        new AlertDialog.Builder(this)
-                .setTitle("Не найдено: " + result.notFoundTracks.size())
+        AlertDialog.Builder dialog = importDialog()
+                .setTitle(title)
                 .setView(scroll)
-                .setPositiveButton("ОК", null)
-                .show();
+                .setNegativeButton("Закрыть", null);
+        if (result.ownerId != 0) {
+            dialog.setPositiveButton(myMusic ? "Моя музыка" : "Открыть плейлист",
+                    (clicked, which) -> openImportTarget(result.ownerId, result.playlistId));
+        }
+        dialog.show();
+    }
+
+    private void openImportTarget(int ownerId, int playlistId) {
+        String path = playlistId == 0 ? "audios" + ownerId + "?section=all"
+                : "music/album/" + ownerId + "_" + playlistId;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://vk.com/" + path))
+                    .setPackage(getPackageName()));
+        } catch (android.content.ActivityNotFoundException error) {
+            Toast.makeText(this, "Не удалось открыть музыкальный раздел", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void afterImport() {
-        if (SpotifyAuthStore.isAuthorized(this)) {
-            loadPlaylists();
-        } else {
-            renderAuth(null);
-        }
+        renderImportOptions();
+    }
+
+    private void renderImportOptions() {
+        running = false;
+        resuming = false;
+        hideProgress();
+        content.removeAllViews();
+        addImportSettings();
     }
 
     private String displayName(Uri uri) {
@@ -1840,78 +1549,6 @@ public class SpotifyImportActivity extends AppCompatActivity {
         } catch (Exception ignored) {
         }
         return "Spotify CSV.csv";
-    }
-
-    private void start(SpotifyPlaylist playlist, boolean sync) {
-        running = true;
-        cancelRequested = false;
-        showImportProgress(sync ? "Синхронизируем..." : "Импортируем...");
-
-        SpotifyImportService.Progress progressCallback = (done, total, message) -> postToUi(() -> {
-            if (total > 0) {
-                progress.setProgress((int) (1000f * done / total));
-            }
-            status.setText(message);
-        });
-
-        SpotifyImportService.Callback callback = new SpotifyImportService.Callback() {
-            @Override
-            public void onDone(SpotifyImportService.Result result) {
-                postToUi(() -> {
-                    cancelRequested = false;
-                    running = false;
-                    hideProgress();
-                    Toast.makeText(SpotifyImportActivity.this, result.summary(), Toast.LENGTH_LONG).show();
-                    showNotFound(result);
-                    afterImport();
-                });
-            }
-
-            @Override
-            public void onError(Throwable error) {
-                postToUi(() -> {
-                    boolean canceled = cancelRequested;
-                    cancelRequested = false;
-                    running = false;
-                    hideProgress();
-                    if (canceled) {
-                        return;
-                    }
-                    showCaptchaOrError(error, playlist.id, playlist.trackCount,
-                            () -> start(playlist, sync));
-                });
-            }
-        };
-
-        currentTask = submitIfActive(() -> {
-            if (sync) {
-                SpotifyImportService.syncPlaylist(this, playlist, progressCallback, callback);
-            } else {
-                SpotifyImportService.importPlaylist(this, playlist, progressCallback, callback);
-            }
-        });
-        if (currentTask == null) {
-            running = false;
-            hideProgress();
-        }
-    }
-
-    private void openAuth() {
-        try {
-            String url = SpotifyAuth.createAuthUrl(this);
-            CustomTabsIntent customTabs = new CustomTabsIntent.Builder()
-                    .setToolbarColor(ThemesUtils.getHeaderBackground())
-                    .setShowTitle(true)
-                    .build();
-            customTabs.launchUrl(this, Uri.parse(url));
-        } catch (Throwable error) {
-            try {
-                String url = SpotifyAuth.createAuthUrl(this);
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-            } catch (Throwable ignored) {
-                Toast.makeText(this, "Не удалось открыть Spotify", Toast.LENGTH_SHORT).show();
-            }
-        }
     }
 
     private void showProgress(String message) {
@@ -1958,10 +1595,13 @@ public class SpotifyImportActivity extends AppCompatActivity {
         }
         int count = ImportProgressDb.get(this).paused(AccountManagerUtils.getUserId()).size();
         pausedJobs.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
-        pausedJobs.setText(count > 0 ? "Прервано: " + count : "Прервано");
+        pausedCount.setText("Прерванные задания: " + count);
     }
 
     private void showPausedJobs() {
+        if (isBusy()) {
+            return;
+        }
         List<ImportProgressDb.PausedJob> jobs =
                 ImportProgressDb.get(this).paused(AccountManagerUtils.getUserId());
         if (jobs.isEmpty()) {
@@ -1975,7 +1615,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
             titles[i] = jobLabel(job) + "\n" + CsvImportStatus.savedProgress(
                     job.status, job.added, job.miss, job.total);
         }
-        new VkAlertDialog.Builder(this)
+        importDialog()
                 .setTitle("Прерванные импорты")
                 .setItems(titles, (dialog, which) -> showPausedJobActions(jobs.get(which)))
                 .setNegativeButton("Закрыть", null)
@@ -1984,7 +1624,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
 
     private void showPausedJobActions(ImportProgressDb.PausedJob job) {
         String[] actions = {"Продолжить", "Повторить ненайденные", "Забыть"};
-        new VkAlertDialog.Builder(this)
+        importDialog()
                 .setTitle(jobLabel(job))
                 .setItems(actions, (dialog, which) -> {
                     if (which == 0) {
@@ -2039,7 +1679,7 @@ public class SpotifyImportActivity extends AppCompatActivity {
             resumeLocal(job);
             return;
         }
-        start(new SpotifyPlaylist(job.key, jobLabel(job), "", "", 0, ""), true);
+        Toast.makeText(this, "Для этого задания выберите CSV и существующий плейлист", Toast.LENGTH_LONG).show();
     }
 
     private boolean isBusy() {
@@ -2471,10 +2111,6 @@ public class SpotifyImportActivity extends AppCompatActivity {
         return ThemesUtils.isAmoledTheme() ? Color.BLACK : ThemesUtils.getBackgroundContent();
     }
 
-    private int cardBackground() {
-        return ThemesUtils.isDarkTheme() ? 0xFF0D0D0D : withAlpha(text(), 8);
-    }
-
     private int text() {
         return ThemesUtils.isDarkTheme() ? Color.WHITE : ThemesUtils.getTextAttr();
     }
@@ -2504,13 +2140,16 @@ public class SpotifyImportActivity extends AppCompatActivity {
     }
 
     private TextView button(String label) {
-        TextView view = new TextView(this);
-        view.setText(label);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setTextColor(Color.WHITE);
+        int fill = accent();
+        int foreground = androidx.core.graphics.ColorUtils.calculateLuminance(fill) > 0.179
+                ? Color.BLACK : Color.WHITE;
+        TextView view = text(label, 14, foreground, true);
         view.setGravity(Gravity.CENTER);
-        view.setBackground(rounded(accent(), accent(), 14));
+        view.setMinHeight(dp(48));
+        view.setPaddingRelative(dp(12), dp(6), dp(12), dp(6));
+        view.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(withAlpha(foreground, 36)),
+                rounded(fill, fill, 10), null));
         return view;
     }
 
@@ -2536,10 +2175,6 @@ public class SpotifyImportActivity extends AppCompatActivity {
                         + "/час. Увеличьте лимит в экране импорта и нажмите «Продолжить».";
             }
             current = current.getCause();
-        }
-        if (message.contains("Active premium subscription required")) {
-            return "Spotify требует Premium у владельца приложения. "
-                    + "Создайте приложение под Premium-аккаунтом или оформите Premium и повторите.";
         }
         if (isCaptchaFailure(error)) {
             return "VK требует подтверждение, но данные капчи не получены.";

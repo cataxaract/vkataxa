@@ -34,7 +34,7 @@ import ru.vtosters.lite.core.net.RateLimiter;
 import ru.vtosters.lite.utils.AccountManagerUtils;
 import ru.vtosters.lite.utils.AndroidUtils;
 
-final class VkPlaylistApi {
+public final class VkPlaylistApi {
     private static final String TAG = "VKataxaImport";
     private static final int PAGE = 100;
     private static final int ADD_CHUNK = 10;
@@ -92,7 +92,7 @@ final class VkPlaylistApi {
         return getUserPlaylists(currentUserId());
     }
 
-    static List<Playlist> getUserPlaylists(int account) throws Exception {
+    public static List<Playlist> getUserPlaylists(int account) throws Exception {
         ensureAccount(account);
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<UserPlaylists> result = new AtomicReference<>();
@@ -450,7 +450,7 @@ final class VkPlaylistApi {
         return getPlaylistTracks(currentUserId(), ownerId, playlistId);
     }
 
-    static List<MusicTrack> getPlaylistTracks(int account, int ownerId, int playlistId) throws Exception {
+    public static List<MusicTrack> getPlaylistTracks(int account, int ownerId, int playlistId) throws Exception {
         List<MusicTrack> result = new ArrayList<>();
         for (int offset = 0; offset < 2000; offset += PAGE) {
             ensureAccount(account);
